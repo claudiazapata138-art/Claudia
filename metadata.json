@@ -1,0 +1,6 @@
+{
+  "name": "RF IMPRESIONES - Seguimiento de Producción Gráfica",
+  "description": "Sistema en tiempo real para seguimiento de órdenes de producción de imprenta, control de procesos por operario y administrador, cronómetro de tiraje e importación masiva desde Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
