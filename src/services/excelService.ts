@@ -3,12 +3,107 @@ import { ProductionOrder, OrderPriority, OrderStage, ProcessStageId, FinishingSp
 import { PRINTING_STAGES, DEFAULT_FINISHING_PRESETS } from '../data/initialData';
 import { calculateAutoPriority, stripRawJsDateStrings } from '../utils/priorityUtils';
 import { parseFlexibleDecimal } from '../utils/numberUtils';
+import { formatDateSafe } from '../utils/dateUtils';
+
+const normalizeCurrency = (raw?: string): string => {
+  const s = (raw || '').trim().toUpperCase();
+  if (!s) return '$';
+  if (s === 'S/' || s === 'S/.' || s === 'PEN' || s.includes('SOL')) return 'S/';
+  return '$';
+};
+
+export const normalizeMatchText = (value?: string): string =>
+  (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export const isMeaningfulCode = (code?: string): boolean => {
+  const norm = normalizeMatchText(code);
+  return Boolean(
+    norm &&
+      norm !== '-' &&
+      norm !== '—' &&
+      norm !== 's/c' &&
+      norm !== 'sc' &&
+      norm !== 'n/a' &&
+      norm !== 'na' &&
+      norm !== 'sin codigo'
+  );
+};
+
+export const clientsMatch = (c1?: string, c2?: string): boolean => {
+  const a = normalizeMatchText(c1);
+  const b = normalizeMatchText(c2);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 5 && b.length >= 5) {
+    return a.includes(b) || b.includes(a);
+  }
+  return false;
+};
+
+export const isOrderModified = (order?: ProductionOrder | null): boolean => {
+  if (!order) return false;
+  if (order.status !== 'en_espera') return true;
+  if (order.priorityMode === 'manual') return true;
+  if ((order.mermaTotal || 0) > 0) return true;
+  if (order.assignedOperator && order.assignedOperator.trim().length > 0) return true;
+  if (
+    order.inRevision ||
+    order.inDieCut ||
+    order.inThreading ||
+    order.inMounting ||
+    order.inSpotUv ||
+    order.inLaminating ||
+    order.inFoils ||
+    order.inPerforation ||
+    order.readyForAudit ||
+    order.readyForDelivery
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(order.stages) &&
+    order.stages.some(
+      (s) =>
+        s.status !== 'pending' ||
+        (s.producedQuantity || 0) > 0 ||
+        (s.scrapQuantity || 0) > 0 ||
+        Boolean(s.startedAt) ||
+        Boolean(s.completedAt) ||
+        Boolean(s.timerIsRunning) ||
+        (s.timerElapsedSeconds || 0) > 0
+    )
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(order.history) &&
+    order.history.some((h) => {
+      const action = (h?.action || '').trim();
+      return (
+        action.length > 0 &&
+        !action.startsWith('Orden importada') &&
+        !action.startsWith('Importó nueva orden') &&
+        !action.startsWith('Creó orden')
+      );
+    })
+  ) {
+    return true;
+  }
+  return false;
+};
 
 export interface ParsedRowResult {
   valid: boolean;
   order?: ProductionOrder;
   errors: string[];
   raw: Record<string, any>;
+  rowNumber?: number;
+  hasExplicitOp?: boolean;
 }
 
 export const downloadExcelTemplate = () => {
@@ -300,7 +395,109 @@ export const parseFlexibleDeliveryDate = (val: any, fallbackStr?: string): strin
   return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0)).toISOString();
 };
 
-export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => {
+const ORDER_HEADER_KEYWORDS = [
+  'cliente',
+  'empresa',
+  'razon social',
+  'item',
+  'ítem',
+  'producto',
+  'trabajo',
+  'descripcion',
+  'descripción',
+  'op',
+  'oc',
+  'saldo',
+  'codigo',
+  'código',
+  'material',
+  'acabados',
+  'procesos',
+  'fecha',
+  'entrega',
+  'prioridad'
+];
+
+const scoreHeaderRow = (cells: any[]): number => {
+  if (!Array.isArray(cells)) return 0;
+  let score = 0;
+  const matched = new Set<string>();
+  for (const rawCell of cells) {
+    const norm = normalizeMatchText(rawCell == null ? '' : String(rawCell));
+    if (!norm || norm.length > 45) continue;
+    for (const kw of ORDER_HEADER_KEYWORDS) {
+      if (norm === kw || norm.includes(kw)) {
+        matched.add(kw);
+        score++;
+        break;
+      }
+    }
+  }
+  return Math.max(score, matched.size);
+};
+
+const detectSheetAndHeaderRow = (
+  workbook: XLSX.WorkBook
+): { worksheet: XLSX.WorkSheet; headerRowIndex: number } => {
+  let bestSheet = workbook.Sheets[workbook.SheetNames[0]];
+  let bestHeaderRow = 0;
+  let bestScore = -1;
+
+  for (const name of workbook.SheetNames) {
+    const ws = workbook.Sheets[name];
+    if (!ws) continue;
+    const matrix = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '' });
+    const scanLimit = Math.min(25, matrix.length);
+    for (let r = 0; r < scanLimit; r++) {
+      const s = scoreHeaderRow(matrix[r]);
+      if (s > bestScore) {
+        bestScore = s;
+        bestSheet = ws;
+        bestHeaderRow = r;
+      }
+    }
+    if (bestScore >= 4) break;
+  }
+
+  return {
+    worksheet: bestSheet,
+    headerRowIndex: bestScore >= 2 ? bestHeaderRow : 0
+  };
+};
+
+const expandMergedDataCells = (
+  worksheet: XLSX.WorkSheet,
+  headerRowIndex: number
+): XLSX.WorkSheet => {
+  const merges = worksheet['!merges'];
+  if (!Array.isArray(merges) || merges.length === 0) return worksheet;
+
+  const cloned: XLSX.WorkSheet = { ...worksheet };
+  for (const merge of merges) {
+    if (merge.s.r <= headerRowIndex) continue;
+    const sourceAddr = XLSX.utils.encode_cell({ r: merge.s.r, c: merge.s.c });
+    const sourceCell = cloned[sourceAddr];
+    if (!sourceCell || sourceCell.v === undefined || sourceCell.v === null || sourceCell.v === '') {
+      continue;
+    }
+    for (let r = merge.s.r; r <= merge.e.r; r++) {
+      for (let c = merge.s.c; c <= merge.e.c; c++) {
+        if (r === merge.s.r && c === merge.s.c) continue;
+        const targetAddr = XLSX.utils.encode_cell({ r, c });
+        const existingCell = cloned[targetAddr];
+        if (!existingCell || existingCell.v === undefined || existingCell.v === null || existingCell.v === '') {
+          cloned[targetAddr] = { ...sourceCell };
+        }
+      }
+    }
+  }
+  return cloned;
+};
+
+export const parseExcelFile = async (
+  file: File,
+  existingOrderIds: string[] = []
+): Promise<ParsedRowResult[]> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
 
@@ -308,20 +505,41 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
+        const { worksheet: rawWorksheet, headerRowIndex } = detectSheetAndHeaderRow(workbook);
+        const worksheet = expandMergedDataCells(rawWorksheet, headerRowIndex);
 
         const formattedRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
           defval: '',
-          raw: false
+          raw: false,
+          range: headerRowIndex
         });
         const rawValRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
           defval: '',
-          raw: true
+          raw: true,
+          range: headerRowIndex
         });
 
-        const results: ParsedRowResult[] = formattedRows.map((row, index) => {
+        const currentYear = new Date().getFullYear();
+        const usedOpIds = new Set<string>(
+          existingOrderIds.map((id) => normalizeMatchText(id)).filter(Boolean)
+        );
+        let autoOpSeq = 101;
+        const yearPrefix = `op-${currentYear}-`;
+        existingOrderIds.forEach((id) => {
+          const norm = normalizeMatchText(id);
+          if (norm.startsWith(yearPrefix)) {
+            const tail = parseInt(norm.slice(yearPrefix.length), 10);
+            if (Number.isFinite(tail) && tail >= autoOpSeq) {
+              autoOpSeq = tail + 1;
+            }
+          }
+        });
+
+        const results: ParsedRowResult[] = [];
+
+        formattedRows.forEach((row, index) => {
           const rawRow = rawValRows[index] || {};
+          const excelRowNumber = headerRowIndex + 2 + index;
           const errors: string[] = [];
 
           const isDateHeaderKey = (header: string): boolean => {
@@ -447,17 +665,25 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
           ]);
 
           // 4. ÍTEM / TRABAJO / PRODUCTO
-          const product = getStringVal([
-            'ítem',
-            'item',
-            'producto',
-            'trabajo',
-            'nombre del trabajo',
-            'descripcion',
-            'descripción',
-            'titulo',
-            'título'
-          ]);
+          const rawProduct = getStringVal(
+            [
+              'ítem',
+              'item',
+              'producto',
+              'trabajo',
+              'nombre del trabajo',
+              'descripcion',
+              'descripción',
+              'titulo',
+              'título'
+            ],
+            false,
+            (normKey) =>
+              normKey.includes('codigo') ||
+              normKey.includes('código') ||
+              normKey.startsWith('cod ') ||
+              normKey.includes('cod_')
+          );
 
           // 5. SALDO (Solo considerar SALDO, eliminando Tiraje)
           const rawQty = getRawVal([
@@ -669,18 +895,39 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
             'comentarios'
           ]);
 
-          // Validations
+          // Skip completely empty trailing rows in Excel
+          const hasAnyOrderContent = Boolean(
+            rawId ||
+              itemCode ||
+              purchaseOrder ||
+              client ||
+              rawProduct ||
+              (rawQty !== '' && rawQty !== null && rawQty !== undefined) ||
+              finishingDetails ||
+              rawProcesses ||
+              rawDate
+          );
+          if (!hasAnyOrderContent) {
+            return;
+          }
+
+          // Validations & safe fallbacks so valid rows are not silently lost
           let id = rawId;
           if (!id) {
-            id = `OP-${new Date().getFullYear()}-${String(index + 101).padStart(4, '0')}`;
+            let candidate = '';
+            do {
+              candidate = `OP-${currentYear}-${String(autoOpSeq).padStart(4, '0')}`;
+              autoOpSeq++;
+            } while (usedOpIds.has(normalizeMatchText(candidate)));
+            id = candidate;
           }
+          usedOpIds.add(normalizeMatchText(id));
 
-          if (!client) {
-            errors.push('Falta indicar el CLIENTE');
-          }
+          const resolvedProduct = rawProduct || itemCode || (rawId ? `Orden ${rawId}` : '');
+          const resolvedClient = client || 'Cliente General';
 
-          if (!product) {
-            errors.push('Falta indicar el ÍTEM');
+          if (!resolvedProduct) {
+            errors.push('Falta indicar el ÍTEM o CÓDIGO ÍTEM');
           }
 
           const quantity = parseFlexibleDecimal(rawQty, 0);
@@ -706,11 +953,14 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
           }
 
           if (errors.length > 0) {
-            return {
+            results.push({
               valid: false,
               errors,
-              raw: row
-            };
+              raw: row,
+              rowNumber: excelRowNumber,
+              hasExplicitOp: Boolean(rawId)
+            });
+            return;
           }
 
           // Build stages (only printing starts required; finishing processes are placed manually after printing completes)
@@ -814,25 +1064,30 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
 
           const rawPrice = getRawVal(['precio', 'precio unitario', 'unit price', 'precio unit', 'p.u.']);
           const rawTotal = getRawVal(['total', 'monto total', 'precio total', 'total facturacion', 'total factura', 'importe']);
-          const rawCurrency = getStringVal(['moneda', 'currency']) || '$';
-          let unitPrice = rawPrice ? parseFloat(String(rawPrice).replace(/[^0-9.]/g, '')) : undefined;
-          let totalPrice = rawTotal ? parseFloat(String(rawTotal).replace(/[^0-9.]/g, '')) : undefined;
-          if (unitPrice && !totalPrice && quantity > 0) {
+          const rawCurrency = getStringVal(['moneda', 'currency']);
+          let unitPrice =
+            rawPrice !== '' && rawPrice !== null && rawPrice !== undefined
+              ? parseFlexibleDecimal(rawPrice)
+              : undefined;
+          let totalPrice =
+            rawTotal !== '' && rawTotal !== null && rawTotal !== undefined
+              ? parseFlexibleDecimal(rawTotal)
+              : undefined;
+          if (unitPrice !== undefined && !Number.isFinite(unitPrice)) unitPrice = undefined;
+          if (totalPrice !== undefined && !Number.isFinite(totalPrice)) totalPrice = undefined;
+          if (unitPrice !== undefined && totalPrice === undefined && quantity > 0) {
             totalPrice = Math.round(unitPrice * quantity * 100) / 100;
-          } else if (totalPrice && !unitPrice && quantity > 0) {
+          } else if (totalPrice !== undefined && unitPrice === undefined && quantity > 0) {
             unitPrice = Math.round((totalPrice / quantity) * 1000) / 1000;
-          } else if (!unitPrice && !totalPrice && quantity > 0) {
-            unitPrice = 0.25;
-            totalPrice = Math.round(quantity * unitPrice * 100) / 100;
           }
 
           const order: ProductionOrder = {
             id,
             purchaseOrder: purchaseOrder || undefined,
             itemCode: itemCode || undefined,
-            client,
-            jobName: product,
-            productType: product,
+            client: resolvedClient,
+            jobName: resolvedProduct,
+            productType: resolvedProduct,
             quantity,
             sheetsInRun,
             paper,
@@ -849,7 +1104,7 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
             finishingSpecs,
             unitPrice,
             totalPrice,
-            currency: rawCurrency === 'S/' ? '$' : (rawCurrency || '$'),
+            currency: normalizeCurrency(rawCurrency),
             mermaTotal: 0,
             history: [
               {
@@ -858,19 +1113,21 @@ export const parseExcelFile = async (file: File): Promise<ParsedRowResult[]> => 
                 userName: 'Sistema Excel',
                 userRole: 'admin',
                 action: 'Orden importada desde Excel',
-                details: `OP: ${id} ${itemCode ? `| Ítem: ${itemCode}` : ''} | Cliente: ${client} | Saldo: ${quantity} | Material: ${paper}`
+                details: `OP: ${id} ${itemCode ? `| Ítem: ${itemCode}` : ''} | Cliente: ${resolvedClient} | Saldo: ${quantity} | Material: ${paper}`
               }
             ],
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
           };
 
-          return {
+          results.push({
             valid: true,
             order,
             errors: [],
-            raw: row
-          };
+            raw: row,
+            rowNumber: excelRowNumber,
+            hasExplicitOp: Boolean(rawId)
+          });
         });
 
         resolve(results);
@@ -906,9 +1163,9 @@ export const exportOrdersToExcel = (orders: ProductionOrder[]) => {
       'MATERIAL': o.paper,
       'PROCESOS': processesSummary,
       'ACABADOS': o.finishingDetails || '',
-      'PRECIO UNITARIO': o.unitPrice !== undefined ? `${o.currency === 'S/' ? '$' : (o.currency || '$')} ${o.unitPrice.toFixed(2)}` : '',
-      'TOTAL FACTURACIÓN': o.totalPrice !== undefined ? `${o.currency === 'S/' ? '$' : (o.currency || '$')} ${o.totalPrice.toFixed(2)}` : '',
-      'FECHA DE ENTREGA': o.deliveryDate ? new Date(o.deliveryDate).toLocaleDateString() : '',
+      'PRECIO UNITARIO': o.unitPrice !== undefined ? `${o.currency || '$'} ${o.unitPrice.toFixed(2)}` : '',
+      'TOTAL FACTURACIÓN': o.totalPrice !== undefined ? `${o.currency || '$'} ${o.totalPrice.toFixed(2)}` : '',
+      'FECHA DE ENTREGA': formatDateSafe(o.deliveryDate, 'es-PE', undefined, ''),
       'PRIORIDAD': o.priority.toUpperCase(),
       'ETAPA ACTUAL': activeStage,
       'ESTADO GENERAL': o.status.replace('_', ' ').toUpperCase(),
@@ -960,6 +1217,12 @@ export interface ParsedPriceItem {
   raw: Record<string, any>;
   matchedExistingOrderId?: string;
   isNewOrder: boolean;
+  rowNumber?: number;
+  duplicateInFile?: boolean;
+  duplicateReason?: string;
+  firstDuplicateRowNumber?: number;
+  skipExisting?: boolean;
+  skipReason?: string;
 }
 
 export interface ParsedPriceListResult {
@@ -1041,8 +1304,8 @@ export const downloadPriceListTemplate = () => {
   ];
 
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Lista_de_Precios');
-  XLSX.writeFile(workbook, 'Plantilla_Lista_Precios_RF.xlsx');
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Total');
+  XLSX.writeFile(workbook, 'Plantilla_Total_RF.xlsx');
 };
 
 export const exportPriceListToExcel = (orders: ProductionOrder[]) => {
@@ -1055,10 +1318,10 @@ export const exportPriceListToExcel = (orders: ProductionOrder[]) => {
 
     return {
       'ESTADO': estadoLabel,
-      'FECHA DE ENTREGA': o.deliveryDate ? new Date(o.deliveryDate).toLocaleDateString() : '',
+      'FECHA DE ENTREGA': formatDateSafe(o.deliveryDate, 'es-PE', undefined, ''),
       'CÓDIGO ÍTEM': o.itemCode || '',
       'ÍTEM': o.jobName || o.productType,
-      'PRECIO TOTAL': o.totalPrice !== undefined ? `${o.currency === 'S/' ? '$' : (o.currency || '$')} ${o.totalPrice.toFixed(2)}` : '',
+      'PRECIO TOTAL': o.totalPrice !== undefined ? `${o.currency || '$'} ${o.totalPrice.toFixed(2)}` : '',
       'CLIENTE': o.client,
       'OP': o.id,
       'SALDO': o.quantity
@@ -1078,9 +1341,9 @@ export const exportPriceListToExcel = (orders: ProductionOrder[]) => {
   ];
 
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Lista_de_Precios');
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Total');
   const todayStr = new Date().toISOString().split('T')[0];
-  XLSX.writeFile(workbook, `Lista_Precios_RF_${todayStr}.xlsx`);
+  XLSX.writeFile(workbook, `Total_RF_${todayStr}.xlsx`);
 };
 
 export const parsePriceListExcel = (
@@ -1094,23 +1357,41 @@ export const parsePriceListExcel = (
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
+        const { worksheet: rawWorksheet, headerRowIndex } = detectSheetAndHeaderRow(workbook);
+        const worksheet = expandMergedDataCells(rawWorksheet, headerRowIndex);
 
         const formattedRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
           defval: '',
-          raw: false
+          raw: false,
+          range: headerRowIndex
         });
         const rawValRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, {
           defval: '',
-          raw: true
+          raw: true,
+          range: headerRowIndex
         });
 
         const validRows: ParsedPriceItem[] = [];
         const errors: string[] = [];
         let invalidCount = 0;
 
+        const seenOpInFile = new Map<string, number>();
+        const opOccurrenceCount = new Map<string, number>();
+        const seenCodeInFile = new Map<string, number>();
+        const seenItemInFile = new Map<string, number>();
+        const existingByNormId = new Map<string, ProductionOrder>();
+        const usedIdsNorm = new Set<string>();
+        existingOrders.forEach((o) => {
+          const k = normalizeMatchText(o.id);
+          if (k) {
+            existingByNormId.set(k, o);
+            usedIdsNorm.add(k);
+          }
+        });
+        let autoNewSeq = 1;
+
         formattedRows.forEach((row, index) => {
+          const rowNumber = headerRowIndex + 2 + index;
           const rawRow = rawValRows[index] || {};
 
           const getRawVal = (aliases: string[], allowDateHeaders = false): any => {
@@ -1246,24 +1527,117 @@ export const parsePriceListExcel = (
             cleanTotal = cleanUnit ? Math.round(cleanUnit * quantity * 100) / 100 : 0;
           }
 
-          // Match against existing orders
-          let matchedOrder: ProductionOrder | undefined;
-          if (rawOp) {
-            matchedOrder = existingOrders.find((o) => o.id.toLowerCase() === rawOp.toLowerCase());
-          }
-          if (!matchedOrder && itemCode) {
-            matchedOrder = existingOrders.find((o) => o.itemCode && o.itemCode.toLowerCase() === itemCode.toLowerCase());
-          }
-          if (!matchedOrder && rawProduct) {
-            matchedOrder = existingOrders.find(
-              (o) => o.jobName.toLowerCase() === rawProduct.toLowerCase() || o.productType.toLowerCase() === rawProduct.toLowerCase()
-            );
+          // Check for repeated items inside this uploaded Excel file
+          let duplicateInFile = false;
+          let duplicateReason: string | undefined;
+          let firstDuplicateRowNumber: number | undefined;
+
+          const normOpKey = normalizeMatchText(rawOp);
+          const normCodeKey = isMeaningfulCode(itemCode) ? normalizeMatchText(itemCode) : '';
+          const normProdKey = normalizeMatchText(rawProduct || product);
+          const normClientKey = normalizeMatchText(rawClient);
+          const itemClientKey = normProdKey ? `${normProdKey}::${normClientKey}` : '';
+
+          let occIndex = 1;
+          if (normOpKey) {
+            occIndex = (opOccurrenceCount.get(normOpKey) || 0) + 1;
+            opOccurrenceCount.set(normOpKey, occIndex);
           }
 
-          const resolvedCurrency = rawCurrency === 'S/' ? '$' : (rawCurrency || matchedOrder?.currency || '$');
+          if (normOpKey && seenOpInFile.has(normOpKey)) {
+            duplicateInFile = true;
+            firstDuplicateRowNumber = seenOpInFile.get(normOpKey);
+            duplicateReason = `OP ${rawOp} repetida en Fila #${firstDuplicateRowNumber}`;
+          } else if (normCodeKey && seenCodeInFile.has(normCodeKey)) {
+            duplicateInFile = true;
+            firstDuplicateRowNumber = seenCodeInFile.get(normCodeKey);
+            duplicateReason = `Código ${itemCode} repetido en Fila #${firstDuplicateRowNumber}`;
+          } else if (itemClientKey && seenItemInFile.has(itemClientKey)) {
+            duplicateInFile = true;
+            firstDuplicateRowNumber = seenItemInFile.get(itemClientKey);
+            duplicateReason = `Ítem repetido de Fila #${firstDuplicateRowNumber}`;
+          }
+
+          if (normOpKey && !seenOpInFile.has(normOpKey)) seenOpInFile.set(normOpKey, rowNumber);
+          if (normCodeKey && !seenCodeInFile.has(normCodeKey)) seenCodeInFile.set(normCodeKey, rowNumber);
+          if (itemClientKey && !seenItemInFile.has(itemClientKey)) seenItemInFile.set(itemClientKey, rowNumber);
+
+          // Match against existing orders by occurrence-aware OP first (so repeated rows in Excel get -2, -3, ... and are kept)
+          let matchedOrder: ProductionOrder | undefined;
+          let resolvedId: string | undefined;
+
+          if (rawOp) {
+            const expectedOp = occIndex === 1 ? rawOp.trim() : `${rawOp.trim()}-${occIndex}`;
+            const expectedNorm = normalizeMatchText(expectedOp);
+            matchedOrder = existingByNormId.get(expectedNorm);
+            resolvedId = matchedOrder ? matchedOrder.id : expectedOp;
+            if (!matchedOrder) {
+              if (usedIdsNorm.has(expectedNorm)) {
+                let s = Math.max(2, occIndex + 1);
+                while (s < 10000) {
+                  const cand = `${rawOp.trim()}-${s}`;
+                  const candNorm = normalizeMatchText(cand);
+                  if (!usedIdsNorm.has(candNorm)) {
+                    resolvedId = cand;
+                    usedIdsNorm.add(candNorm);
+                    break;
+                  }
+                  s++;
+                }
+              } else {
+                usedIdsNorm.add(expectedNorm);
+              }
+            }
+          } else if (!duplicateInFile) {
+            if (isMeaningfulCode(itemCode)) {
+              const normCode = normalizeMatchText(itemCode);
+              matchedOrder = existingOrders.find(
+                (o) => isMeaningfulCode(o.itemCode) && normalizeMatchText(o.itemCode) === normCode
+              );
+            }
+            if (!matchedOrder && rawProduct) {
+              const normProd = normalizeMatchText(rawProduct);
+              matchedOrder = existingOrders.find(
+                (o) =>
+                  normalizeMatchText(o.jobName) === normProd ||
+                  normalizeMatchText(o.productType) === normProd
+              );
+            }
+            if (matchedOrder) {
+              resolvedId = matchedOrder.id;
+            }
+          }
+
+          if (!resolvedId) {
+            const year = new Date().getFullYear();
+            let candidate = '';
+            do {
+              candidate = `OP-${year}-${String(existingOrders.length + autoNewSeq + 200).padStart(4, '0')}`;
+              autoNewSeq++;
+            } while (usedIdsNorm.has(normalizeMatchText(candidate)));
+            usedIdsNorm.add(normalizeMatchText(candidate));
+            resolvedId = candidate;
+          }
+
+          let skipExisting = false;
+          let skipReason: string | undefined;
+          if (matchedOrder) {
+            if (matchedOrder.status === 'entregada') {
+              skipExisting = true;
+              skipReason = 'Ya entregada (se conserva)';
+            } else if (isOrderModified(matchedOrder)) {
+              skipExisting = true;
+              skipReason = 'Ya modificada (se conserva)';
+            } else if (matchedOrder.totalPrice !== undefined && matchedOrder.totalPrice > 0) {
+              skipExisting = true;
+              skipReason = 'Ya cargada con total (se conserva)';
+            }
+          }
+
+          const resolvedCurrency = rawCurrency ? normalizeCurrency(rawCurrency) : (matchedOrder?.currency || '$');
 
           validRows.push({
-            id: rawOp || matchedOrder?.id,
+            id: resolvedId,
             itemCode: itemCode || matchedOrder?.itemCode || `ITM-${1000 + index}`,
             product: product || matchedOrder?.jobName || 'Ítem Impreso',
             status: status || matchedOrder?.status || 'en_espera',
@@ -1275,7 +1649,13 @@ export const parsePriceListExcel = (
             currency: resolvedCurrency,
             raw: row,
             matchedExistingOrderId: matchedOrder?.id,
-            isNewOrder: !matchedOrder
+            isNewOrder: !matchedOrder,
+            rowNumber,
+            duplicateInFile,
+            duplicateReason,
+            firstDuplicateRowNumber,
+            skipExisting,
+            skipReason
           });
         });
 

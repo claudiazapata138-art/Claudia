@@ -583,16 +583,16 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                 {/* Client Group Header */}
                 <div
                   onClick={() => toggleClientCollapse(group.clientKey)}
-                  className="p-4 bg-slate-950/70 hover:bg-slate-900/90 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer transition-colors"
+                  className="p-3 sm:p-4 bg-slate-950/70 hover:bg-slate-900/90 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-700 to-indigo-700 flex items-center justify-center text-sm font-extrabold text-white shadow shrink-0">
+                  <div className="flex items-center space-x-3 min-w-0">
+                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-cyan-700 to-indigo-700 flex items-center justify-center text-sm font-extrabold text-white shadow shrink-0">
                       {group.clientName.substring(0, 2).toUpperCase()}
                     </div>
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <h3 className="text-base font-bold text-white">{group.clientName}</h3>
-                        <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-800/80">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm sm:text-base font-bold text-white truncate">{group.clientName}</h3>
+                        <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-800/80 shrink-0">
                           {group.orders.length} {group.orders.length === 1 ? 'OP' : 'OPs'}
                         </span>
                       </div>
@@ -709,20 +709,223 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                   </div>
                 </div>
 
-                {/* Orders Table for this Client */}
+                {/* Orders Table / Mobile Cards for this Client */}
                 {!isCollapsed && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
+                  <>
+                    {/* Mobile Cards (< md) */}
+                    <div className="md:hidden divide-y divide-slate-800/70">
+                      {group.orders.map((order) => {
+                        const isExpanded = expandedOrderId === order.id;
+                        const currentStageDef = PRINTING_STAGES.find(
+                          (s) => s.id === order.currentStageId
+                        );
+                        const completedFinishingCount = order.stages.filter(
+                          (s) => s.id !== 'printing' && s.status === 'completed'
+                        ).length;
+
+                        return (
+                          <div
+                            key={order.id}
+                            onClick={() =>
+                              setExpandedOrderId((prev) =>
+                                prev === order.id ? null : order.id
+                              )
+                            }
+                            className={`p-3 space-y-2 transition-colors ${isExpanded ? 'bg-slate-800/30' : ''}`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="font-mono tabular-nums font-bold text-cyan-400 bg-cyan-950/70 border border-cyan-800/60 px-2 py-0.5 rounded text-xs">
+                                  {order.id}
+                                </span>
+                                {order.itemCode && (
+                                  <span className="font-mono tabular-nums text-[10px] font-bold text-amber-300 bg-amber-950/40 border border-amber-800/60 px-1.5 py-0.5 rounded">
+                                    {order.itemCode}
+                                  </span>
+                                )}
+                                <PriorityBadge
+                                  priority={order.priority}
+                                  priorityMode={order.priorityMode || 'auto'}
+                                  deliveryDate={order.deliveryDate}
+                                  orderId={order.id}
+                                  size="sm"
+                                  interactive={false}
+                                />
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="text-right tabular-nums">
+                                  {getDeliveryStatus(order.deliveryDate, order.status)}
+                                </div>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-4 h-4 text-cyan-400 shrink-0" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                                )}
+                              </div>
+                            </div>
+
+                            {(order.inRevision || order.inDieCut || order.inThreading || order.inMounting || order.inSpotUv || order.inLaminating || order.inFoils || order.readyForAudit || order.readyForDelivery) && (
+                              <div className="flex flex-wrap gap-1">
+                                {order.inRevision && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-amber-200 bg-amber-950/90 border border-amber-500/80 px-1.5 py-0.5 rounded">
+                                    <Eye className="w-2.5 h-2.5 text-amber-300" />
+                                    <span>En Revisión</span>
+                                  </span>
+                                )}
+                                {order.inDieCut && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-indigo-200 bg-indigo-950/90 border border-indigo-500/80 px-1.5 py-0.5 rounded">
+                                    <Scissors className="w-2.5 h-2.5 text-indigo-300" />
+                                    <span>En Troquelado</span>
+                                  </span>
+                                )}
+                                {order.inThreading && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-fuchsia-200 bg-fuchsia-950/90 border border-fuchsia-500/80 px-1.5 py-0.5 rounded">
+                                    <Link2 className="w-2.5 h-2.5 text-fuchsia-300" />
+                                    <span>En Enhebrado</span>
+                                  </span>
+                                )}
+                                {order.inMounting && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-teal-200 bg-teal-950/90 border border-teal-500/80 px-1.5 py-0.5 rounded">
+                                    <Layers className="w-2.5 h-2.5 text-teal-300" />
+                                    <span>En Contraplacado</span>
+                                  </span>
+                                )}
+                                {order.inSpotUv && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-lime-200 bg-lime-950/90 border border-lime-500/80 px-1.5 py-0.5 rounded">
+                                    <Sun className="w-2.5 h-2.5 text-lime-300" />
+                                    <span>En UV Sectorizado</span>
+                                  </span>
+                                )}
+                                {order.inLaminating && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-orange-200 bg-orange-950/90 border border-orange-500/80 px-1.5 py-0.5 rounded">
+                                    <Shield className="w-2.5 h-2.5 text-orange-300" />
+                                    <span>En Plastificado</span>
+                                  </span>
+                                )}
+                                {order.inFoils && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-yellow-200 bg-yellow-950/90 border border-yellow-500/80 px-1.5 py-0.5 rounded">
+                                    <Sparkles className="w-2.5 h-2.5 text-yellow-300" />
+                                    <span>En Foils</span>
+                                  </span>
+                                )}
+                                {order.readyForAudit && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-violet-200 bg-violet-950/90 border border-violet-600/80 px-1.5 py-0.5 rounded">
+                                    <ClipboardCheck className="w-2.5 h-2.5 text-violet-300" />
+                                    <span>Listo Auditoría</span>
+                                  </span>
+                                )}
+                                {order.readyForDelivery && (
+                                  <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-sky-200 bg-sky-950/90 border border-sky-500/80 px-1.5 py-0.5 rounded">
+                                    <Truck className="w-2.5 h-2.5 text-sky-300" />
+                                    <span>Listo por Entregar</span>
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="font-bold text-slate-100 text-sm line-clamp-2">
+                                  {order.jobName || order.productType}
+                                </div>
+                                {order.paper &&
+                                  order.paper !== 'Papel Estándar' &&
+                                  order.paper !== 'Material Estándar' && (
+                                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                                      <span className="text-slate-500">Material:</span> {order.paper}
+                                    </div>
+                                  )}
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="text-[9px] uppercase text-slate-500">Saldo</div>
+                                <div className="font-mono tabular-nums font-bold text-cyan-300 text-xs">
+                                  {formatQuantity(order.quantity)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5 pt-1">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-bold text-white truncate">
+                                  {currentStageDef?.shortName || currentStageDef?.name || order.currentStageId}
+                                </span>
+                                {getStatusBadge(order.status)}
+                              </div>
+                              <div className="flex items-center space-x-1.5">
+                                <div className="flex-1 bg-slate-800 rounded-full h-1.5 overflow-hidden flex">
+                                  {FINISHING_STAGES.map((stageDef) => {
+                                    const st = order.stages.find((s) => s.id === stageDef.id);
+                                    const isCompleted = st?.status === 'completed';
+                                    const isInProgress = st?.status === 'in_progress';
+                                    const isBlocked = st?.status === 'blocked';
+                                    return (
+                                      <div
+                                        key={stageDef.id}
+                                        className={`flex-1 border-r border-slate-950 last:border-0 ${
+                                          isCompleted
+                                            ? 'bg-emerald-500'
+                                            : isInProgress
+                                            ? 'bg-amber-400 animate-pulse'
+                                            : isBlocked
+                                            ? 'bg-rose-500'
+                                            : 'bg-slate-800'
+                                        }`}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                                <span className="font-mono tabular-nums text-[10px] text-cyan-400 font-semibold shrink-0">
+                                  {completedFinishingCount}/9
+                                </span>
+                              </div>
+                              <div className="flex justify-end pt-1" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTravelerModal(order)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center space-x-1 transition-colors"
+                                >
+                                  <Printer className="w-3 h-3 text-cyan-400" />
+                                  <span>Hoja Ruta</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {isExpanded && (
+                              <div className="pt-2 border-t border-slate-800/80 space-y-2 text-xs">
+                                <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1">
+                                  <div>
+                                    <span className="text-[10px] text-slate-500 uppercase block">Comentario Acabados (Excel):</span>
+                                    <p className={order.finishingDetails ? 'text-slate-100' : 'text-slate-500 italic'}>
+                                      {order.finishingDetails || 'Sin comentario de acabados.'}
+                                    </p>
+                                  </div>
+                                  {order.specialInstructions && (
+                                    <div>
+                                      <span className="text-[10px] text-amber-400 uppercase block">Instrucciones Especiales:</span>
+                                      <p className="text-amber-200">{order.specialInstructions}</p>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Table (< md hidden) */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-slate-800 bg-slate-950/40 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                          <th className="py-2.5 px-3 w-24">Prioridad</th>
-                          <th className="py-2.5 px-3 w-36">Entrega</th>
-                          <th className="py-2.5 px-3 w-28">Cód. Ítem</th>
-                          <th className="py-2.5 px-3 w-32">OP</th>
-                          <th className="py-2.5 px-4 min-w-[200px]">Ítem / Material</th>
-                          <th className="py-2.5 px-3 w-28 text-right">Saldo</th>
-                          <th className="py-2.5 px-3 w-48">Etapa Actual</th>
-                          <th className="py-2.5 px-3 w-28 text-right">Detalle</th>
+                          <th className="py-2.5 px-2 xl:px-3">Prioridad</th>
+                          <th className="py-2.5 px-2 xl:px-3">Entrega</th>
+                          <th className="py-2.5 px-2 xl:px-3">Cód. Ítem</th>
+                          <th className="py-2.5 px-2 xl:px-3">OP</th>
+                          <th className="py-2.5 px-2.5 xl:px-3 min-w-[160px]">Ítem / Material</th>
+                          <th className="py-2.5 px-2 xl:px-3 text-right">Saldo</th>
+                          <th className="py-2.5 px-2 xl:px-3 w-40 xl:w-44">Etapa Actual</th>
+                          <th className="py-2.5 px-2 xl:px-3 text-right">Detalle</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70 text-xs text-slate-200">
@@ -747,7 +950,7 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                   isExpanded ? 'bg-slate-800/30' : ''
                                 }`}
                               >
-                                <td className="py-3 px-3 whitespace-nowrap">
+                                <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap">
                                   <PriorityBadge
                                     priority={order.priority}
                                     priorityMode={order.priorityMode || 'auto'}
@@ -758,11 +961,11 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                   />
                                 </td>
 
-                                <td className="py-3 px-3 whitespace-nowrap">
+                                <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap tabular-nums">
                                   {getDeliveryStatus(order.deliveryDate, order.status)}
                                 </td>
 
-                                <td className="py-3 px-3 whitespace-nowrap font-mono text-xs">
+                                <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap font-mono tabular-nums text-xs">
                                   {order.itemCode ? (
                                     <span className="font-bold text-amber-300 bg-amber-950/40 border border-amber-800/60 px-1.5 py-0.5 rounded">
                                       {order.itemCode}
@@ -772,8 +975,8 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                   )}
                                 </td>
 
-                                <td className="py-3 px-3 whitespace-nowrap font-mono font-bold text-cyan-400">
-                                  <div className="flex items-center space-x-1">
+                                <td className="py-2.5 px-2 xl:px-3 font-mono tabular-nums font-bold text-cyan-400 max-w-[145px]">
+                                  <div className="flex items-center space-x-1 whitespace-nowrap">
                                     <span>{order.id}</span>
                                     {isExpanded ? (
                                       <ChevronUp className="w-3 h-3 text-cyan-400 shrink-0" />
@@ -781,64 +984,66 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                       <ChevronDown className="w-3 h-3 text-slate-500 opacity-60 group-hover:opacity-100 shrink-0" />
                                     )}
                                   </div>
-                                  {order.inRevision && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-amber-200 bg-amber-950/90 border border-amber-500/80 px-1.5 py-0.5 rounded">
-                                      <Eye className="w-2.5 h-2.5 text-amber-300" />
-                                      <span>En Revisión</span>
-                                    </span>
-                                  )}
-                                  {order.inDieCut && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-indigo-200 bg-indigo-950/90 border border-indigo-500/80 px-1.5 py-0.5 rounded">
-                                      <Scissors className="w-2.5 h-2.5 text-indigo-300" />
-                                      <span>En Troquelado</span>
-                                    </span>
-                                  )}
-                                  {order.inThreading && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-fuchsia-200 bg-fuchsia-950/90 border border-fuchsia-500/80 px-1.5 py-0.5 rounded">
-                                      <Link2 className="w-2.5 h-2.5 text-fuchsia-300" />
-                                      <span>En Enhebrado</span>
-                                    </span>
-                                  )}
-                                  {order.inMounting && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-teal-200 bg-teal-950/90 border border-teal-500/80 px-1.5 py-0.5 rounded">
-                                      <Layers className="w-2.5 h-2.5 text-teal-300" />
-                                      <span>En Contraplacado</span>
-                                    </span>
-                                  )}
-                                  {order.inSpotUv && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-lime-200 bg-lime-950/90 border border-lime-500/80 px-1.5 py-0.5 rounded">
-                                      <Sun className="w-2.5 h-2.5 text-lime-300" />
-                                      <span>En UV Sectorizado</span>
-                                    </span>
-                                  )}
-                                  {order.inLaminating && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-orange-200 bg-orange-950/90 border border-orange-500/80 px-1.5 py-0.5 rounded">
-                                      <Shield className="w-2.5 h-2.5 text-orange-300" />
-                                      <span>En Plastificado</span>
-                                    </span>
-                                  )}
-                                  {order.inFoils && (
-                                    <span className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-yellow-200 bg-yellow-950/90 border border-yellow-500/80 px-1.5 py-0.5 rounded">
-                                      <Sparkles className="w-2.5 h-2.5 text-yellow-300" />
-                                      <span>En Foils</span>
-                                    </span>
-                                  )}
-                                  {order.readyForAudit && (
-                                    <span className="mt-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-violet-200 bg-violet-950/90 border border-violet-600/80 px-1.5 py-0.5 rounded">
-                                      <ClipboardCheck className="w-2.5 h-2.5 text-violet-300" />
-                                      <span>Listo Auditoría</span>
-                                    </span>
-                                  )}
-                                  {order.readyForDelivery && (
-                                    <span className="mt-1 ml-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-sky-200 bg-sky-950/90 border border-sky-500/80 px-1.5 py-0.5 rounded">
-                                      <Truck className="w-2.5 h-2.5 text-sky-300" />
-                                      <span>Listo por Entregar</span>
-                                    </span>
-                                  )}
+                                  <div className="flex flex-wrap items-center gap-1 mt-1 empty:hidden">
+                                    {order.inRevision && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-amber-200 bg-amber-950/90 border border-amber-500/80 px-1.5 py-0.5 rounded">
+                                        <Eye className="w-2.5 h-2.5 text-amber-300" />
+                                        <span>En Revisión</span>
+                                      </span>
+                                    )}
+                                    {order.inDieCut && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-indigo-200 bg-indigo-950/90 border border-indigo-500/80 px-1.5 py-0.5 rounded">
+                                        <Scissors className="w-2.5 h-2.5 text-indigo-300" />
+                                        <span>En Troquelado</span>
+                                      </span>
+                                    )}
+                                    {order.inThreading && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-fuchsia-200 bg-fuchsia-950/90 border border-fuchsia-500/80 px-1.5 py-0.5 rounded">
+                                        <Link2 className="w-2.5 h-2.5 text-fuchsia-300" />
+                                        <span>En Enhebrado</span>
+                                      </span>
+                                    )}
+                                    {order.inMounting && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-teal-200 bg-teal-950/90 border border-teal-500/80 px-1.5 py-0.5 rounded">
+                                        <Layers className="w-2.5 h-2.5 text-teal-300" />
+                                        <span>En Contraplacado</span>
+                                      </span>
+                                    )}
+                                    {order.inSpotUv && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-lime-200 bg-lime-950/90 border border-lime-500/80 px-1.5 py-0.5 rounded">
+                                        <Sun className="w-2.5 h-2.5 text-lime-300" />
+                                        <span>En UV Sectorizado</span>
+                                      </span>
+                                    )}
+                                    {order.inLaminating && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-orange-200 bg-orange-950/90 border border-orange-500/80 px-1.5 py-0.5 rounded">
+                                        <Shield className="w-2.5 h-2.5 text-orange-300" />
+                                        <span>En Plastificado</span>
+                                      </span>
+                                    )}
+                                    {order.inFoils && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-yellow-200 bg-yellow-950/90 border border-yellow-500/80 px-1.5 py-0.5 rounded">
+                                        <Sparkles className="w-2.5 h-2.5 text-yellow-300" />
+                                        <span>En Foils</span>
+                                      </span>
+                                    )}
+                                    {order.readyForAudit && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-violet-200 bg-violet-950/90 border border-violet-600/80 px-1.5 py-0.5 rounded">
+                                        <ClipboardCheck className="w-2.5 h-2.5 text-violet-300" />
+                                        <span>Listo Auditoría</span>
+                                      </span>
+                                    )}
+                                    {order.readyForDelivery && (
+                                      <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-sky-200 bg-sky-950/90 border border-sky-500/80 px-1.5 py-0.5 rounded">
+                                        <Truck className="w-2.5 h-2.5 text-sky-300" />
+                                        <span>Listo por Entregar</span>
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
 
-                                <td className="py-3 px-4 max-w-sm">
-                                  <div className="font-bold text-slate-100 line-clamp-1 group-hover:text-cyan-300 transition-colors">
+                                <td className="py-2.5 px-2.5 xl:px-3 max-w-[220px] xl:max-w-sm">
+                                  <div className="font-bold text-slate-100 line-clamp-2 group-hover:text-cyan-300 transition-colors">
                                     {order.jobName || order.productType}
                                   </div>
                                   {order.paper &&
@@ -846,7 +1051,7 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                     order.paper !== 'Material Estándar' && (
                                       <div className="text-[11px] text-slate-400 flex items-center space-x-2 mt-0.5">
                                         <span
-                                          className="truncate max-w-[220px]"
+                                          className="truncate max-w-[200px] xl:max-w-[260px]"
                                           title={`Material: ${order.paper}`}
                                         >
                                           <span className="text-slate-500">Material:</span>{' '}
@@ -856,16 +1061,16 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                     )}
                                 </td>
 
-                                <td className="py-3 px-3 whitespace-nowrap text-right">
-                                  <span className="font-mono font-bold text-cyan-300 text-xs">
+                                <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap text-right">
+                                  <span className="font-mono tabular-nums font-bold text-cyan-300 text-xs">
                                     {formatQuantity(order.quantity)}
                                   </span>
                                 </td>
 
-                                <td className="py-3 px-3 w-48 max-w-[200px]">
+                                <td className="py-2.5 px-2 xl:px-3 w-40 xl:w-44 max-w-[180px]">
                                   <div className="flex items-center justify-between mb-1 gap-1">
                                     <span
-                                      className="text-xs font-bold text-white truncate max-w-[105px]"
+                                      className="text-xs font-bold text-white truncate max-w-[95px]"
                                       title={currentStageDef?.name}
                                     >
                                       {currentStageDef?.shortName ||
@@ -905,20 +1110,20 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                                         );
                                       })}
                                     </div>
-                                    <span className="font-mono text-[10px] text-cyan-400 font-semibold shrink-0">
+                                    <span className="font-mono tabular-nums text-[10px] text-cyan-400 font-semibold shrink-0">
                                       {completedFinishingCount}/9
                                     </span>
                                   </div>
                                 </td>
 
                                 <td
-                                  className="py-3 px-3 whitespace-nowrap text-right"
+                                  className="py-2.5 px-2 xl:px-3 whitespace-nowrap text-right"
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <button
                                     type="button"
                                     onClick={() => onOpenTravelerModal(order)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center space-x-1 transition-colors"
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center space-x-1 transition-colors whitespace-nowrap"
                                     title="Ver hoja de ruta e historial"
                                   >
                                     <Printer className="w-3 h-3 text-cyan-400" />
@@ -984,6 +1189,7 @@ export const ClientOrdersView: React.FC<ClientOrdersViewProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </div>
             );

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import {
   ListOrdered,
@@ -18,9 +18,21 @@ import {
   AlertTriangle,
   RotateCcw
 } from 'lucide-react';
-import { ProductionOrder, UserAccount, ProcessStageId, StageStatus, ActivityLogEntry, OrderPriority, OrderOverallStatus } from './types';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  auth,
+  signInWithGoogle,
+  signOutGoogle,
+  isBootstrappedAdminUser
+} from './firebase';
+import {
+  cloudSyncService,
+  type CloudTeamMember,
+  type CloudJoinRequest,
+  type CloudSyncState
+} from './services/cloudSyncService';
+import { ProductionOrder, UserAccount, ProcessStageId, StageStatus, OrderPriority, OrderOverallStatus } from './types';
 import { storageService } from './services/storageService';
-import { PRINTING_STAGES } from './data/initialData';
 import {
   getUserPermissions,
   canAccessPriceList,
@@ -29,8 +41,9 @@ import {
   getDefaultTabForUser,
   isSalesRole
 } from './utils/permissions';
-import { ParsedPriceItem } from './services/excelService';
+import { ParsedPriceItem, isOrderModified } from './services/excelService';
 import { Navbar } from './components/Navbar';
+import { CloudConnectScreen } from './components/CloudConnectScreen';
 import { LoginModal } from './components/LoginModal';
 import { OrderListView } from './components/OrderListView';
 import { ClientOrdersView } from './components/ClientOrdersView';
@@ -43,6 +56,7 @@ import { OrderTravelerModal } from './components/OrderTravelerModal';
 import { ExcelImportModal } from './components/ExcelImportModal';
 import { UserManagementModal } from './components/UserManagementModal';
 import { ClearDataModal } from './components/ClearDataModal';
+import { ConfirmModal } from './components/ConfirmModal';
 
 export default function App() {
   const [orders, setOrders] = useState<ProductionOrder[]>(() => storageService.getOrders());
@@ -62,6 +76,18 @@ export default function App() {
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
   const [liveToast, setLiveToast] = useState<{ message: string; timestamp: number } | null>(null);
 
+  // Cloud Auth & Real-Time Firestore State
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<'loading' | 'unauthenticated' | 'unauthorized' | 'connected'>('loading');
+  const [cloudAccessLevel, setCloudAccessLevel] = useState<'admin' | 'member' | null>(null);
+  const [hasPendingJoinRequest, setHasPendingJoinRequest] = useState(false);
+  const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
+  const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
+  const [teamMembers, setTeamMembers] = useState<CloudTeamMember[]>([]);
+  const [joinRequests, setJoinRequests] = useState<CloudJoinRequest[]>([]);
+  const [syncState, setSyncState] = useState<CloudSyncState>(() => cloudSyncService.getSyncState());
+  const lastAutoRetryRef = useRef<number>(0);
+
   // Modals
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(() => !storageService.getSession());
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -73,9 +99,235 @@ export default function App() {
   const [isTravelerModalOpen, setIsTravelerModalOpen] = useState(false);
   const [selectedOrderForTraveler, setSelectedOrderForTraveler] = useState<ProductionOrder | null>(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [userModalInitialTab, setUserModalInitialTab] = useState<'users' | 'machines' | 'cloud'>('users');
   const [isClearDataModalOpen, setIsClearDataModalOpen] = useState(false);
+  const [isResetDemoConfirmOpen, setIsResetDemoConfirmOpen] = useState(false);
+  const hasLoadedInitialRemoteOrdersRef = useRef(false);
+  const lastRemoteHistoryIdsRef = useRef<Map<string, string>>(new Map());
+  const unsubWorkspaceRef = useRef<(() => void) | null>(null);
+  const cloudStatusRef = useRef(cloudStatus);
+  cloudStatusRef.current = cloudStatus;
+  const cloudAccessLevelRef = useRef(cloudAccessLevel);
+  cloudAccessLevelRef.current = cloudAccessLevel;
 
-  // Subscribe to real-time sync
+  const activateCloudSession = async (user: User, accessLevel: 'admin' | 'member') => {
+    const isAdmin = accessLevel === 'admin';
+    cloudSyncService.setCloudState(true, isAdmin);
+    setCloudAccessLevel(accessLevel);
+
+    if (isAdmin) {
+      await cloudSyncService.ensureWorkspaceBootstrapped(
+        storageService.getOrders(),
+        storageService.getMachines(),
+        storageService.getUsers()
+      );
+    }
+
+    setCloudStatus('connected');
+  };
+
+  // Monitor Google Firebase Authentication
+  useEffect(() => {
+    let cancelled = false;
+    let unsubOwnMember: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (unsubOwnMember) {
+        unsubOwnMember();
+        unsubOwnMember = null;
+      }
+
+      if (cancelled) return;
+      setCloudAuthError(null);
+
+      if (!user) {
+        cloudSyncService.setCloudState(false, false);
+        setAuthUser(null);
+        setCloudAccessLevel(null);
+        setTeamMembers([]);
+        setJoinRequests([]);
+        setHasPendingJoinRequest(false);
+        setCloudStatus('unauthenticated');
+        return;
+      }
+
+      setAuthUser(user);
+      setCloudStatus('loading');
+
+      try {
+        const res = await cloudSyncService.checkUserAuthorization(user);
+        if (cancelled) return;
+
+        if (res.authorized && res.accessLevel) {
+          await activateCloudSession(user, res.accessLevel);
+        } else {
+          cloudSyncService.setCloudState(false, false);
+          setCloudAccessLevel(null);
+          setCloudStatus('unauthorized');
+          const pending = await cloudSyncService.hasPendingJoinRequest(user.uid);
+          if (!cancelled) setHasPendingJoinRequest(pending);
+        }
+
+        // Continuously monitor membership changes (approval, role update, pause, or revocation)
+        if (!cancelled && !isBootstrappedAdminUser(user)) {
+          unsubOwnMember = cloudSyncService.subscribeOwnMembership(user.uid, (member) => {
+            if (cancelled) return;
+            if (member && member.active === true && member.workspaceId === 'rf-impresiones') {
+              const level: 'admin' | 'member' = member.accessLevel === 'admin' ? 'admin' : 'member';
+              if (
+                cloudStatusRef.current !== 'connected' ||
+                cloudAccessLevelRef.current !== level
+              ) {
+                void activateCloudSession(user, level).catch((err) => {
+                  if (!cancelled) {
+                    setCloudAuthError(
+                      err instanceof Error ? err.message : 'Error al inicializar sincronización en la nube.'
+                    );
+                    setCloudStatus('unauthenticated');
+                  }
+                });
+              }
+            } else if (cloudStatusRef.current === 'connected') {
+              if (unsubWorkspaceRef.current) {
+                unsubWorkspaceRef.current();
+                unsubWorkspaceRef.current = null;
+              }
+              cloudSyncService.setCloudState(false, false);
+              setCloudAccessLevel(null);
+              setTeamMembers([]);
+              setJoinRequests([]);
+              setCloudStatus('unauthorized');
+              setLiveToast({
+                message: '⚠️ Tu acceso compartido en la nube fue pausado o revocado por administración.',
+                timestamp: Date.now()
+              });
+              void cloudSyncService.hasPendingJoinRequest(user.uid).then((pending) => {
+                if (!cancelled) setHasPendingJoinRequest(pending);
+              });
+            }
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          let message = err instanceof Error ? err.message : 'Error al verificar acceso en la nube.';
+          try {
+            const parsed = JSON.parse(message) as { error?: string; path?: string };
+            if (parsed && typeof parsed.error === 'string') {
+              message = parsed.path
+                ? `No se pudo sincronizar (${parsed.path}): ${parsed.error}`
+                : parsed.error;
+            }
+          } catch {
+            // Keep plain string message
+          }
+          setCloudAuthError(message);
+          setCloudStatus('unauthenticated');
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (unsubOwnMember) unsubOwnMember();
+      unsubAuth();
+    };
+  }, []);
+
+  // Subscribe to Firestore real-time collections once authorized
+  useEffect(() => {
+    if (cloudStatus !== 'connected' || !authUser) return;
+
+    hasLoadedInitialRemoteOrdersRef.current = false;
+    lastRemoteHistoryIdsRef.current = new Map(
+      storageService.getOrders().map((o) => [o.id, o.history?.[0]?.id || ''])
+    );
+
+    const unsubscribeCloud = cloudSyncService.subscribeWorkspace({
+      onOrders: (remoteOrders) => {
+        if (hasLoadedInitialRemoteOrdersRef.current) {
+          for (const ro of remoteOrders) {
+            const latestEntry = ro.history?.[0];
+            if (!latestEntry) continue;
+            const prevId = lastRemoteHistoryIdsRef.current.get(ro.id);
+            if (prevId !== latestEntry.id && !cloudSyncService.isOrderWritePending(ro.id)) {
+              setLiveToast({
+                message: `🔄 Tiempo real · ${latestEntry.userName}: ${latestEntry.action}`,
+                timestamp: Date.now()
+              });
+              break;
+            }
+          }
+        }
+        hasLoadedInitialRemoteOrdersRef.current = true;
+        lastRemoteHistoryIdsRef.current = new Map(
+          remoteOrders.map((o) => [o.id, o.history?.[0]?.id || ''])
+        );
+
+        storageService.applyRemoteOrders(remoteOrders);
+        setSelectedOrderForStage((prev) =>
+          prev ? remoteOrders.find((o) => o.id === prev.id) || prev : null
+        );
+        setSelectedOrderForTraveler((prev) =>
+          prev ? remoteOrders.find((o) => o.id === prev.id) || prev : null
+        );
+      },
+      onMachines: (remoteMachines) => {
+        storageService.applyRemoteMachines(remoteMachines);
+      },
+      onStaffUsers: (remoteUsers) => {
+        storageService.applyRemoteUsers(remoteUsers);
+        setUsers(remoteUsers);
+        setCurrentUser((prev) => {
+          if (!prev) return null;
+          const updated = remoteUsers.find((u) => u.id === prev.id || u.username === prev.username);
+          if (updated) {
+            storageService.setSession(updated);
+            return updated;
+          }
+          return prev;
+        });
+      },
+      onTeamMembers: (members) => {
+        setTeamMembers(members);
+      },
+      onJoinRequests: (requests) => {
+        setJoinRequests(requests);
+      },
+      onPermissionDenied: () => {
+        void cloudSyncService.checkUserAuthorization(authUser).then((res) => {
+          if (!res.authorized || !res.accessLevel) {
+            if (unsubWorkspaceRef.current) {
+              unsubWorkspaceRef.current();
+              unsubWorkspaceRef.current = null;
+            }
+            cloudSyncService.setCloudState(false, false);
+            setCloudAccessLevel(null);
+            setTeamMembers([]);
+            setJoinRequests([]);
+            setCloudStatus('unauthorized');
+            setLiveToast({
+              message: '⚠️ Permisos actualizados: tu cuenta requiere autorización vigente del administrador.',
+              timestamp: Date.now()
+            });
+          } else if (res.accessLevel !== cloudAccessLevelRef.current) {
+            cloudSyncService.setCloudState(true, res.accessLevel === 'admin');
+            setCloudAccessLevel(res.accessLevel);
+          }
+        });
+      }
+    });
+
+    unsubWorkspaceRef.current = unsubscribeCloud;
+
+    return () => {
+      if (unsubWorkspaceRef.current === unsubscribeCloud) {
+        unsubWorkspaceRef.current = null;
+      }
+      unsubscribeCloud();
+    };
+  }, [cloudStatus, authUser, cloudAccessLevel]);
+
+  // Subscribe to local storage & broadcast events
   useEffect(() => {
     const unsubscribe = storageService.subscribe((updatedOrders, lastEvent) => {
       setOrders(updatedOrders);
@@ -89,10 +341,66 @@ export default function App() {
       }
     });
 
+    const unsubCloudErrors = cloudSyncService.onSyncError((errorMsg) => {
+      setLiveToast({
+        message: `⚠️ ${errorMsg}`,
+        timestamp: Date.now()
+      });
+    });
+
+    const unsubSyncState = cloudSyncService.onSyncStateChange((nextState) => {
+      setSyncState(nextState);
+    });
+
     return () => {
       unsubscribe();
+      unsubCloudErrors();
+      unsubSyncState();
     };
   }, []);
+
+  // Auto-retry unsynced local order edits when network returns or tab regains focus
+  useEffect(() => {
+    if (cloudStatus !== 'connected') return;
+
+    const triggerRetry = () => {
+      if (!cloudSyncService.hasFailedOrderWrites()) return;
+      const now = Date.now();
+      if (now - lastAutoRetryRef.current < 15000) return;
+      lastAutoRetryRef.current = now;
+      void cloudSyncService.retryFailedOrders(storageService.getOrders()).then((count) => {
+        if (count > 0) {
+          setLiveToast({
+            message: `✅ Se sincronizaron ${count} cambio(s) pendiente(s) con la nube.`,
+            timestamp: Date.now()
+          });
+        }
+      });
+    };
+
+    window.addEventListener('online', triggerRetry);
+    window.addEventListener('focus', triggerRetry);
+    return () => {
+      window.removeEventListener('online', triggerRetry);
+      window.removeEventListener('focus', triggerRetry);
+    };
+  }, [cloudStatus]);
+
+  const handleManualRetrySync = async () => {
+    lastAutoRetryRef.current = Date.now();
+    const succeeded = await cloudSyncService.retryFailedOrders(storageService.getOrders());
+    if (succeeded > 0) {
+      setLiveToast({
+        message: `✅ Se sincronizaron ${succeeded} orden(es) con la nube.`,
+        timestamp: Date.now()
+      });
+    } else if (cloudSyncService.hasFailedOrderWrites()) {
+      setLiveToast({
+        message: '⚠️ Aún hay cambios que no pudieron guardarse en la nube. Revisa permisos o conexión.',
+        timestamp: Date.now()
+      });
+    }
+  };
 
   // Clear live toast after 4.5 seconds
   useEffect(() => {
@@ -106,7 +414,7 @@ export default function App() {
 
   // Periodic automatic priority check (cambio automático continuo según fecha de entrega)
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || cloudStatus !== 'connected') return;
 
     const checkPriorities = () => {
       const actingUser = getEffectiveUser();
@@ -120,10 +428,69 @@ export default function App() {
       }
     };
 
-    // Run on load and every 30 seconds
     const interval = setInterval(checkPriorities, 30000);
     return () => clearInterval(interval);
-  }, [currentUser]);
+  }, [currentUser, cloudStatus]);
+
+  const handleGoogleSignIn = async () => {
+    setCloudAuthBusy(true);
+    setCloudAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user') && !msg.includes('cancelled-popup-request')) {
+        setCloudAuthError('No se pudo completar el inicio de sesión con Google. Inténtalo de nuevo.');
+      }
+    } finally {
+      setCloudAuthBusy(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setCloudAuthBusy(true);
+    try {
+      if (unsubWorkspaceRef.current) {
+        unsubWorkspaceRef.current();
+        unsubWorkspaceRef.current = null;
+      }
+      cloudSyncService.setCloudState(false, false);
+      setCloudStatus('unauthenticated');
+      await signOutGoogle();
+    } finally {
+      setCloudAuthBusy(false);
+    }
+  };
+
+  const handleSubmitJoinRequest = async (note: string) => {
+    if (!authUser) return;
+    setCloudAuthBusy(true);
+    setCloudAuthError(null);
+    try {
+      await cloudSyncService.requestWorkspaceAccess(authUser, note);
+      setHasPendingJoinRequest(true);
+    } catch (err) {
+      setCloudAuthError(err instanceof Error ? err.message : 'No se pudo enviar la solicitud.');
+    } finally {
+      setCloudAuthBusy(false);
+    }
+  };
+
+  const handleRefreshCloudApproval = async () => {
+    if (!authUser) return;
+    setCloudAuthBusy(true);
+    try {
+      const res = await cloudSyncService.checkUserAuthorization(authUser);
+      if (res.authorized && res.accessLevel) {
+        await activateCloudSession(authUser, res.accessLevel);
+      } else {
+        const pending = await cloudSyncService.hasPendingJoinRequest(authUser.uid);
+        setHasPendingJoinRequest(pending);
+      }
+    } finally {
+      setCloudAuthBusy(false);
+    }
+  };
 
   const getEffectiveUser = (): UserAccount => {
     return (
@@ -195,6 +562,8 @@ export default function App() {
       notes?: string;
       scrapQuantity?: number;
       producedQuantity?: number;
+      sheetsInRun?: number;
+      ensureRequired?: boolean;
     }
   ) => {
     const actingUser = getEffectiveUser();
@@ -236,9 +605,13 @@ export default function App() {
   };
 
   // Handle sequential check toggle for stages according to process order
-  const handleToggleCheckStage = (orderId: string, stageId: ProcessStageId) => {
+  const handleToggleCheckStage = (
+    orderId: string,
+    stageId: ProcessStageId,
+    options?: { ensureRequired?: boolean }
+  ) => {
     const actingUser = getEffectiveUser();
-    const result = storageService.toggleStageCheck(orderId, stageId, actingUser);
+    const result = storageService.toggleStageCheck(orderId, stageId, actingUser, options);
     if (result.success) {
       setOrders(storageService.getOrders());
       setLiveToast({
@@ -259,6 +632,37 @@ export default function App() {
     } else {
       setLiveToast({
         message: `⚠️ ${result.message}`,
+        timestamp: Date.now()
+      });
+    }
+  };
+
+  const handleMarkAllFinishing = (orderId: string) => {
+    const actingUser = getEffectiveUser();
+    const updated = storageService.markAllFinishingCompleted(orderId, actingUser);
+    if (updated) {
+      setOrders(storageService.getOrders());
+      setLiveToast({
+        message: `✓ Todos los acabados marcados: ¡Orden ${orderId} finalizada como OC Completada!`,
+        timestamp: Date.now()
+      });
+      try {
+        confetti({
+          particleCount: 90,
+          spread: 75,
+          origin: { y: 0.6 }
+        });
+      } catch {}
+    }
+  };
+
+  const handleUnmarkAllFinishing = (orderId: string) => {
+    const actingUser = getEffectiveUser();
+    const updated = storageService.unmarkAllFinishing(orderId, actingUser);
+    if (updated) {
+      setOrders(storageService.getOrders());
+      setLiveToast({
+        message: `✕ Se desmarcaron los acabados de ${orderId}`,
         timestamp: Date.now()
       });
     }
@@ -354,10 +758,13 @@ export default function App() {
 
   // Reset to default demo data
   const handleResetDemo = () => {
-    if (confirm('¿Restablecer datos de muestra del taller de imprenta?')) {
-      const reset = storageService.resetToDefaults();
-      setOrders(reset);
-    }
+    setIsResetDemoConfirmOpen(true);
+  };
+
+  const handleConfirmResetDemo = () => {
+    const reset = storageService.resetToDefaults();
+    setOrders(reset);
+    setIsResetDemoConfirmOpen(false);
   };
 
   // Clear all data with password
@@ -376,6 +783,12 @@ export default function App() {
     const updated = storageService.updatePrintTimer(orderId, timerData, actingUser);
     if (updated) {
       setOrders(storageService.getOrders());
+      if (timerData?.status === 'completed') {
+        setLiveToast({
+          message: `✓ Impresión completada en ${orderId}. Transferida a Estación de Acabados para colocar procesos manualmente.`,
+          timestamp: Date.now()
+        });
+      }
     }
   };
 
@@ -429,17 +842,23 @@ export default function App() {
     const actingUser = getEffectiveUser();
     const result = storageService.importPriceList(items, actingUser);
     setOrders(storageService.getOrders());
+    const parts: string[] = [];
+    if (result.createdCount > 0) parts.push(`${result.createdCount} nuevas órdenes`);
+    if (result.updatedCount > 0) parts.push(`${result.updatedCount} totales completados`);
+    if (result.skippedCount > 0) parts.push(`${result.skippedCount} existentes conservadas sin cambios`);
     setLiveToast({
-      message: `💰 Lista de Precios: Se actualizaron ${result.updatedCount} órdenes y se crearon ${result.createdCount} cotizaciones.`,
+      message: `💰 Total: ${parts.join(' · ') || 'Sin cambios pendientes.'}`,
       timestamp: Date.now()
     });
-    try {
-      confetti({
-        particleCount: 50,
-        spread: 70,
-        origin: { y: 0.6 }
-      });
-    } catch {}
+    if (result.createdCount > 0 || result.updatedCount > 0) {
+      try {
+        confetti({
+          particleCount: 50,
+          spread: 70,
+          origin: { y: 0.6 }
+        });
+      } catch {}
+    }
   };
 
   // Handle single order price update
@@ -467,7 +886,10 @@ export default function App() {
     if (updated) {
       setOrders(storageService.getOrders());
       setLiveToast({
-        message: `${orderId}: Estado general actualizado a [${status.toUpperCase()}]`,
+        message:
+          status === 'entregada'
+            ? `📦 ${orderId}: Marcada como ENTREGADA y eliminada de Lista de Órdenes y Total`
+            : `${orderId}: Estado general actualizado a [${status.toUpperCase()}]`,
         timestamp: Date.now()
       });
     }
@@ -480,7 +902,7 @@ export default function App() {
     if (updated) {
       setOrders(storageService.getOrders());
       setLiveToast({
-        message: `📦 ${orderId}: Marcada como ENTREGADA y eliminada de la lista`,
+        message: `📦 ${orderId}: Marcada como ENTREGADA y eliminada de Lista de Órdenes y Total`,
         timestamp: Date.now()
       });
     }
@@ -621,8 +1043,39 @@ export default function App() {
     }
   };
 
+  // Toggle "En Perforación" status in Acabados
+  const handleToggleInPerforation = (orderId: string) => {
+    const actingUser = getEffectiveUser();
+    const updated = storageService.toggleOrderInPerforation(orderId, actingUser);
+    if (updated) {
+      setOrders(storageService.getOrders());
+      setLiveToast({
+        message: updated.inPerforation
+          ? `🔘 ${orderId}: Marcada como EN PERFORACIÓN`
+          : `🔘 ${orderId}: Se retiró el estado En Perforación`,
+        timestamp: Date.now()
+      });
+    }
+  };
+
+  if (cloudStatus !== 'connected') {
+    return (
+      <CloudConnectScreen
+        status={cloudStatus}
+        authUser={authUser}
+        hasPendingRequest={hasPendingJoinRequest}
+        isBusy={cloudAuthBusy}
+        errorMessage={cloudAuthError}
+        onSignInGoogle={() => void handleGoogleSignIn()}
+        onSignOutGoogle={() => void handleGoogleSignOut()}
+        onSubmitJoinRequest={handleSubmitJoinRequest}
+        onRefreshStatus={handleRefreshCloudApproval}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-[#0c0e14] text-slate-100 flex flex-col font-sans">
+    <div className="min-h-screen bg-[#0c0e14] text-slate-100 flex flex-col font-sans overflow-x-hidden">
       {/* Top Navbar */}
       <Navbar
         currentUser={currentUser}
@@ -633,15 +1086,53 @@ export default function App() {
           setOrderToEdit(null);
           setIsOrderModalOpen(true);
         }}
-        onOpenUserModal={() => setIsUserModalOpen(true)}
+        onOpenUserModal={() => {
+          setUserModalInitialTab('users');
+          setIsUserModalOpen(true);
+        }}
+        onOpenCloudTeamModal={() => {
+          setUserModalInitialTab('cloud');
+          setIsUserModalOpen(true);
+        }}
         onOpenLoginModal={() => setIsLoginModalOpen(true)}
         onLogout={handleLogout}
         lastSyncTime={lastSyncTime}
+        cloudEmail={authUser?.email}
+        cloudIsAdmin={cloudAccessLevel === 'admin'}
+        pendingJoinRequestsCount={joinRequests.length}
+        onSignOutGoogle={() => void handleGoogleSignOut()}
       />
+
+      {/* Persistent warning bar when local edits failed to reach Firestore */}
+      {syncState.failedCount > 0 && (
+        <div className="bg-amber-950/80 border-b border-amber-500/40 px-3 sm:px-6 py-2">
+          <div className="max-w-[1920px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
+                <span className="font-semibold">
+                  {syncState.failedCount} orden(es) con cambios aún no visibles para otros usuarios.
+                </span>
+                {syncState.lastError && (
+                  <span className="ml-2 text-amber-200/80 break-words">{syncState.lastError}</span>
+                )}
+              </div>
+            </div>
+            <button
+              onClick={() => void handleManualRetrySync()}
+              disabled={syncState.isRetrying}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-semibold transition-colors shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncState.isRetrying ? 'animate-spin' : ''}`} />
+              {syncState.isRetrying ? 'Reintentando...' : 'Reintentar ahora'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Real-time event ticker notification */}
       {liveToast && (
-        <div className="fixed bottom-4 right-4 z-50 max-w-md bg-slate-900 border border-cyan-500/80 shadow-2xl rounded-xl p-3 flex items-center space-x-3 animate-in slide-in-from-bottom-3 duration-200">
+        <div className="fixed bottom-3 left-3 right-3 sm:left-auto sm:bottom-4 sm:right-4 z-50 sm:max-w-md bg-slate-900 border border-cyan-500/80 shadow-2xl rounded-xl p-3 flex items-center space-x-3 animate-in slide-in-from-bottom-3 duration-200">
           <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping shrink-0" />
           <div className="text-xs text-slate-200 font-medium line-clamp-2">
             {liveToast.message}
@@ -656,7 +1147,7 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main className="flex-1 max-w-[1920px] w-full mx-auto px-2.5 sm:px-5 lg:px-6 py-3 sm:py-5">
         {!currentUser ? (
           <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
             <div className="max-w-md w-full bg-slate-900/70 border border-slate-800 rounded-2xl p-8 shadow-xl">
@@ -751,6 +1242,8 @@ export default function App() {
                 onQuickAdvance={handleQuickAdvance}
                 onUpdateStage={handleUpdateStage}
                 onToggleCheckStage={handleToggleCheckStage}
+                onMarkAllFinishing={handleMarkAllFinishing}
+                onUnmarkAllFinishing={handleUnmarkAllFinishing}
                 onUpdateTimer={handleUpdateTimer}
                 onUpdatePriority={handleUpdatePriority}
                 onUpdateSheetsInRun={handleUpdateSheetsInRun}
@@ -764,6 +1257,7 @@ export default function App() {
                 onToggleInSpotUv={handleToggleInSpotUv}
                 onToggleInLaminating={handleToggleInLaminating}
                 onToggleInFoils={handleToggleInFoils}
+                onToggleInPerforation={handleToggleInPerforation}
               />
             )}
 
@@ -786,13 +1280,13 @@ export default function App() {
 
       {/* Footer (hidden on print) */}
       <footer className="no-print mt-auto border-t border-slate-900 bg-slate-950 py-4 text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
+        <div className="max-w-[1920px] mx-auto px-3 sm:px-5 lg:px-6 flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center space-x-2">
             <span className="font-semibold text-slate-400">RF IMPRESIONES v2.4</span>
             <span>·</span>
             <span>Sistema de Taller y Producción Gráfica</span>
             <span>·</span>
-            <span className="text-emerald-400 font-mono text-[11px]">Sincronización en Tiempo Real Activa</span>
+            <span className="text-emerald-400 font-mono text-[11px]">Guardado en Nube Compartida</span>
           </div>
 
           {currentUser && !isSalesRole(currentUser) && (
@@ -846,7 +1340,17 @@ export default function App() {
         onImportSuccess={handleImportSuccess}
         currentUser={currentUser || users[0]}
         existingOrderIds={orders.map((o) => o.id)}
-        existingOrders={orders.map((o) => ({ id: o.id, purchaseOrder: o.purchaseOrder }))}
+        existingOrders={orders.map((o) => ({
+          id: o.id,
+          purchaseOrder: o.purchaseOrder,
+          itemCode: o.itemCode,
+          jobName: o.jobName || o.productType,
+          client: o.client,
+          quantity: o.quantity,
+          deliveryDate: o.deliveryDate,
+          status: o.status,
+          isModified: isOrderModified(o)
+        }))}
       />
 
       <OrderModal
@@ -891,6 +1395,21 @@ export default function App() {
         onUpdateUser={handleUpdateUser}
         onDeleteUser={handleDeleteUser}
         onRefreshUsers={() => setUsers(storageService.getUsers())}
+        cloudIsAdmin={cloudAccessLevel === 'admin'}
+        teamMembers={teamMembers}
+        joinRequests={joinRequests}
+        onApproveJoinRequest={(req, level) => cloudSyncService.approveJoinRequest(req, level)}
+        onRejectJoinRequest={(uid) => cloudSyncService.rejectJoinRequest(uid)}
+        onUpdateTeamMember={(member, updates) => cloudSyncService.updateTeamMember(member, updates)}
+        onRemoveTeamMember={(uid) => cloudSyncService.removeTeamMember(uid)}
+        onSyncLocalMissingToCloud={() =>
+          cloudSyncService.syncLocalMissingOrdersToCloud(
+            storageService.getOrders(),
+            storageService.getMachines(),
+            storageService.getUsers()
+          )
+        }
+        initialTab={userModalInitialTab}
       />
 
       <ClearDataModal
@@ -899,6 +1418,16 @@ export default function App() {
         onConfirmClear={handleConfirmClearAll}
         ordersCount={orders.length}
         currentUser={currentUser}
+      />
+
+      <ConfirmModal
+        isOpen={isResetDemoConfirmOpen}
+        title="Restablecer datos de muestra"
+        message="¿Restablecer las órdenes del taller con los datos de ejemplo? Esto reemplazará la lista actual en todos los equipos vinculados."
+        confirmLabel="Restablecer Muestra"
+        variant="warning"
+        onConfirm={handleConfirmResetDemo}
+        onCancel={() => setIsResetDemoConfirmOpen(false)}
       />
     </div>
   );

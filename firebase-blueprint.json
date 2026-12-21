@@ -1,0 +1,304 @@
+{
+  "entities": {
+    "ProductionOrder": {
+      "title": "ProductionOrder",
+      "description": "Orden de producción gráfica con etapas de impresión, acabados, prioridades e historial.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Identificador del taller compartido",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "description": "Código legible de la orden de producción (OP)",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "purchaseOrder": {
+          "type": "string",
+          "description": "Orden de compra (OC)",
+          "maxLength": 128
+        },
+        "itemCode": {
+          "type": "string",
+          "description": "Código del ítem / SKU",
+          "maxLength": 128
+        },
+        "client": {
+          "type": "string",
+          "description": "Nombre del cliente",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "jobName": {
+          "type": "string",
+          "description": "Nombre del trabajo / ítem",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "productType": {
+          "type": "string",
+          "description": "Tipo de producto gráfico",
+          "maxLength": 200
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Saldo o cantidad de unidades"
+        },
+        "sheetsInRun": {
+          "type": "number",
+          "description": "Cantidad de pliegos en tiraje"
+        },
+        "paper": {
+          "type": "string",
+          "description": "Material / papel",
+          "maxLength": 300
+        },
+        "inkColors": {
+          "type": "string",
+          "description": "Colores de tinta",
+          "maxLength": 100
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgente", "alta", "normal", "baja"]
+        },
+        "priorityMode": {
+          "type": "string",
+          "enum": ["auto", "manual"]
+        },
+        "entryDate": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "deliveryDate": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "stages": {
+          "type": "array",
+          "description": "Lista acotada de etapas de producción (máximo 15)"
+        },
+        "currentStageId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["en_espera", "en_proceso", "pausada", "finalizada", "entregada"]
+        },
+        "specialInstructions": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "finishingDetails": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "finishingSpecs": {
+          "type": "object"
+        },
+        "mermaTotal": {
+          "type": "number"
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "totalPrice": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "history": {
+          "type": "array",
+          "description": "Últimos movimientos registrados (máximo 30)"
+        },
+        "assignedOperator": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "readyForAudit": { "type": "boolean" },
+        "readyForAuditAt": { "type": "string", "maxLength": 64 },
+        "readyForAuditBy": { "type": "string", "maxLength": 128 },
+        "readyForDelivery": { "type": "boolean" },
+        "readyForDeliveryAt": { "type": "string", "maxLength": 64 },
+        "readyForDeliveryBy": { "type": "string", "maxLength": 128 },
+        "inRevision": { "type": "boolean" },
+        "inRevisionAt": { "type": "string", "maxLength": 64 },
+        "inRevisionBy": { "type": "string", "maxLength": 128 },
+        "inDieCut": { "type": "boolean" },
+        "inDieCutAt": { "type": "string", "maxLength": 64 },
+        "inDieCutBy": { "type": "string", "maxLength": 128 },
+        "inThreading": { "type": "boolean" },
+        "inThreadingAt": { "type": "string", "maxLength": 64 },
+        "inThreadingBy": { "type": "string", "maxLength": 128 },
+        "inMounting": { "type": "boolean" },
+        "inMountingAt": { "type": "string", "maxLength": 64 },
+        "inMountingBy": { "type": "string", "maxLength": 128 },
+        "inSpotUv": { "type": "boolean" },
+        "inSpotUvAt": { "type": "string", "maxLength": 64 },
+        "inSpotUvBy": { "type": "string", "maxLength": 128 },
+        "inLaminating": { "type": "boolean" },
+        "inLaminatingAt": { "type": "string", "maxLength": 64 },
+        "inLaminatingBy": { "type": "string", "maxLength": 128 },
+        "inFoils": { "type": "boolean" },
+        "inFoilsAt": { "type": "string", "maxLength": 64 },
+        "inFoilsBy": { "type": "string", "maxLength": 128 },
+        "inPerforation": { "type": "boolean" },
+        "inPerforationAt": { "type": "string", "maxLength": 64 },
+        "inPerforationBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "client",
+        "jobName",
+        "productType",
+        "quantity",
+        "paper",
+        "priority",
+        "entryDate",
+        "deliveryDate",
+        "stages",
+        "currentStageId",
+        "status",
+        "mermaTotal",
+        "history",
+        "createdAt",
+        "updatedAt",
+        "updatedByUid",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "MachineConfig": {
+      "title": "MachineConfig",
+      "description": "Configuración de máquina por estación de taller",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "stageId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "brandModel": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "maintenance", "offline"] },
+        "defaultOperator": { "type": "string", "maxLength": 120 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "name", "stageId", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Perfil operativo de estación sin datos PII para identificación interna en planta",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "operator"] },
+        "roleTitle": { "type": "string", "maxLength": 80 },
+        "stationSpecialty": { "type": "string", "maxLength": 64 },
+        "permissions": { "type": "object" },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "pin": { "type": "string", "maxLength": 32 },
+        "avatarBg": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "username",
+        "fullName",
+        "role",
+        "passwordHash",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Cuenta de Google autorizada para sincronizar datos compartidos del taller",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "accessLevel": { "type": "string", "enum": ["admin", "member"] },
+        "active": { "type": "boolean" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "uid", "email", "accessLevel", "active", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Solicitud de acceso de un equipo adicional pendiente de aprobación por administración",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 200 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "uid", "email", "serverCreatedAt"]
+    },
+    "SystemMetadata": {
+      "title": "SystemMetadata",
+      "description": "Documento centinela para inicialización única del espacio compartido",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "initializedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "initializedByUid", "serverCreatedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/orders/{orderDocId}": {
+      "schema": { "$ref": "#/entities/ProductionOrder" },
+      "description": "Órdenes de producción compartidas en tiempo real entre todos los equipos del taller."
+    },
+    "/machines/{machineId}": {
+      "schema": { "$ref": "#/entities/MachineConfig" },
+      "description": "Catálogo compartido de máquinas por estación."
+    },
+    "/staff_users/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Perfiles operativos internos para selección de estación y permisos."
+    },
+    "/team_members/{uid}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Cuentas Google autorizadas (PII aislado por propietario o administrador)."
+    },
+    "/join_requests/{uid}": {
+      "schema": { "$ref": "#/entities/JoinRequest" },
+      "description": "Solicitudes pendientes de acceso para equipos compartidos."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemMetadata" },
+      "description": "Metadatos de inicialización única del taller."
+    }
+  }
+}

@@ -17,11 +17,20 @@ import {
   Search,
   Sparkles,
   Layers,
-  Power
+  Power,
+  Cloud,
+  Laptop,
+  UploadCloud,
+  UserCheck,
+  UserX,
+  Copy,
+  Link2
 } from 'lucide-react';
 import { UserAccount, UserRole, ProcessStageId, MachineConfig, UserPermissions } from '../types';
 import { PRINTING_STAGES } from '../data/initialData';
 import { storageService } from '../services/storageService';
+import { CloudTeamMember, CloudJoinRequest } from '../services/cloudSyncService';
+import { ConfirmModal } from './ConfirmModal';
 import {
   getUserPermissions,
   getDefaultPermissionsForUser,
@@ -38,6 +47,18 @@ interface UserManagementModalProps {
   onUpdateUser?: (user: UserAccount) => void;
   onDeleteUser?: (userId: string) => { success: boolean; message: string };
   onRefreshUsers?: () => void;
+  cloudIsAdmin?: boolean;
+  teamMembers?: CloudTeamMember[];
+  joinRequests?: CloudJoinRequest[];
+  onApproveJoinRequest?: (req: CloudJoinRequest, accessLevel: 'admin' | 'member') => Promise<void>;
+  onRejectJoinRequest?: (uid: string) => Promise<void>;
+  onUpdateTeamMember?: (
+    member: CloudTeamMember,
+    updates: Partial<Pick<CloudTeamMember, 'accessLevel' | 'active'>>
+  ) => Promise<void>;
+  onRemoveTeamMember?: (uid: string) => Promise<void>;
+  onSyncLocalMissingToCloud?: () => Promise<{ ordersUploaded: number; machinesUploaded: number; usersUploaded: number }>;
+  initialTab?: 'users' | 'machines' | 'cloud';
 }
 
 export const UserManagementModal: React.FC<UserManagementModalProps> = ({
@@ -48,10 +69,28 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   onSaveUser,
   onUpdateUser,
   onDeleteUser,
-  onRefreshUsers
+  onRefreshUsers,
+  cloudIsAdmin = false,
+  teamMembers = [],
+  joinRequests = [],
+  onApproveJoinRequest,
+  onRejectJoinRequest,
+  onUpdateTeamMember,
+  onRemoveTeamMember,
+  onSyncLocalMissingToCloud,
+  initialTab = 'users'
 }) => {
-  // Tabs: 'users' | 'machines'
-  const [activeTab, setActiveTab] = useState<'users' | 'machines'>('users');
+  // Tabs: 'users' | 'machines' | 'cloud'
+  const [activeTab, setActiveTab] = useState<'users' | 'machines' | 'cloud'>(initialTab);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant?: 'danger' | 'warning' | 'info';
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   // --- Users State ---
   const [isAddingUser, setIsAddingUser] = useState(false);
@@ -84,6 +123,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [machineStageId, setMachineStageId] = useState<ProcessStageId>('printing');
   const [machineStatus, setMachineStatus] = useState<'active' | 'maintenance' | 'offline'>('active');
   const [machineOperator, setMachineOperator] = useState('');
+
+  // Sync active tab when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab === 'cloud' && !cloudIsAdmin ? 'users' : initialTab);
+      setCopiedLink(false);
+    }
+  }, [isOpen, initialTab, cloudIsAdmin]);
 
   // Load machines whenever modal opens or tab changes
   useEffect(() => {
@@ -227,26 +274,28 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   const handleDeleteUser = (user: UserAccount) => {
-    if (!confirm(`¿Eliminar al usuario ${user.fullName} (@${user.username})? Esta acción no se puede deshacer.`)) {
-      return;
-    }
-
-    if (onDeleteUser) {
-      const res = onDeleteUser(user.id);
-      if (!res.success) {
-        alert(res.message);
-      } else {
-        setUserFeedback({ type: 'success', message: res.message });
+    setConfirmAction({
+      title: 'Eliminar usuario',
+      message: `¿Eliminar al usuario ${user.fullName} (@${user.username})? Esta acción no se puede deshacer.`,
+      confirmLabel: 'Eliminar Usuario',
+      variant: 'danger',
+      onConfirm: () => {
+        if (onDeleteUser) {
+          const res = onDeleteUser(user.id);
+          setUserFeedback({
+            type: res.success ? 'success' : 'error',
+            message: res.message
+          });
+        } else {
+          const res = storageService.deleteUser(user.id, actingUser);
+          setUserFeedback({
+            type: res.success ? 'success' : 'error',
+            message: res.message
+          });
+          if (res.success && onRefreshUsers) onRefreshUsers();
+        }
       }
-    } else {
-      const res = storageService.deleteUser(user.id, actingUser);
-      if (!res.success) {
-        alert(res.message);
-      } else {
-        setUserFeedback({ type: 'success', message: res.message });
-        if (onRefreshUsers) onRefreshUsers();
-      }
-    }
+    });
   };
 
   // --- Machine Handlers ---
@@ -298,16 +347,29 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   const handleDeleteMachine = (mach: MachineConfig) => {
-    if (!confirm(`¿Eliminar la máquina "${mach.name}" del catálogo de la estación?`)) return;
-    storageService.deleteMachine(mach.id, actingUser);
-    setMachines(storageService.getMachines());
+    setConfirmAction({
+      title: 'Eliminar máquina',
+      message: `¿Eliminar la máquina "${mach.name}" del catálogo de la estación?`,
+      confirmLabel: 'Eliminar Máquina',
+      variant: 'danger',
+      onConfirm: () => {
+        storageService.deleteMachine(mach.id, actingUser);
+        setMachines(storageService.getMachines());
+      }
+    });
   };
 
   const handleResetMachines = () => {
-    if (confirm('¿Restablecer el catálogo de máquinas a los valores de fábrica de la imprenta?')) {
-      const defaults = storageService.resetMachinesToDefaults(actingUser);
-      setMachines(defaults);
-    }
+    setConfirmAction({
+      title: 'Restablecer catálogo de máquinas',
+      message: '¿Restablecer el catálogo de máquinas a los valores de fábrica de la imprenta?',
+      confirmLabel: 'Restablecer',
+      variant: 'warning',
+      onConfirm: () => {
+        const defaults = storageService.resetMachinesToDefaults(actingUser);
+        setMachines(defaults);
+      }
+    });
   };
 
   // Filtered users
@@ -380,6 +442,32 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 <Printer className="w-3.5 h-3.5" />
                 <span>Máquinas ({machines.length})</span>
               </button>
+
+              {cloudIsAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('cloud');
+                    setEditingUser(null);
+                    setIsAddingUser(false);
+                    setEditingMachine(null);
+                    setIsAddingMachine(false);
+                  }}
+                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    activeTab === 'cloud'
+                      ? 'bg-cyan-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>Equipos ({teamMembers.length})</span>
+                  {joinRequests.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+                      {joinRequests.length}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
 
             <button
@@ -1072,6 +1160,331 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* ========================================================= */}
+          {/* TAB 3: EQUIPOS COMPARTIDOS EN LA NUBE                     */}
+          {/* ========================================================= */}
+          {activeTab === 'cloud' && cloudIsAdmin && (
+            <div className="space-y-5">
+              {/* Step-by-step guide to link devices & users in real time */}
+              <div className="p-4 rounded-xl bg-gradient-to-br from-cyan-950/50 to-slate-950 border border-cyan-800/60 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2">
+                    <Link2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span className="text-xs font-bold text-white">
+                      Cómo vincular otros usuarios y PCs en tiempo real
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const shareUrl = typeof window !== 'undefined' ? window.location.origin : '';
+                      if (!shareUrl) return;
+                      try {
+                        await navigator.clipboard.writeText(shareUrl);
+                        setCopiedLink(true);
+                        setTimeout(() => setCopiedLink(false), 2500);
+                      } catch {
+                        setUserFeedback({
+                          type: 'success',
+                          message: `Enlace del taller: ${shareUrl}`
+                        });
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold flex items-center space-x-1.5 self-start sm:self-auto transition-colors"
+                  >
+                    {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedLink ? '¡Enlace copiado!' : 'Copiar Enlace del Taller'}</span>
+                  </button>
+                </div>
+
+                <ol className="text-[11px] text-slate-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
+                  <li>
+                    Abre el enlace compartido de la aplicación en la otra computadora o teléfono del operario/jefe.
+                  </li>
+                  <li>
+                    El usuario presiona <strong className="text-white">“Conectar con Google”</strong> con su cuenta Gmail y luego pulsa <strong className="text-white">“Solicitar Acceso para este Equipo”</strong>.
+                  </li>
+                  <li>
+                    Su solicitud aparecerá abajo al instante: presiona <strong className="text-emerald-300">“Aprobar Operativo”</strong> (planta/acabados) o <strong className="text-indigo-300">“Aprobar Admin”</strong>. Desde ese momento verá y enviará cambios en tiempo real.
+                  </li>
+                </ol>
+              </div>
+
+              {/* Local-to-cloud sync utility */}
+              {onSyncLocalMissingToCloud && (
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-white flex items-center space-x-1.5">
+                      <UploadCloud className="w-4 h-4 text-cyan-400" />
+                      <span>Sincronización Manual de Respaldo Local</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Si este equipo tenía órdenes guardadas antes de conectarse a Google, puedes subir las faltantes sin sobrescribir las existentes.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={async () => {
+                      setCloudBusy(true);
+                      try {
+                        const res = await onSyncLocalMissingToCloud();
+                        setUserFeedback({
+                          type: 'success',
+                          message:
+                            res.ordersUploaded + res.machinesUploaded + res.usersUploaded > 0
+                              ? `Subidos a la nube: ${res.ordersUploaded} órdenes, ${res.machinesUploaded} máquinas, ${res.usersUploaded} usuarios.`
+                              : 'Todos los datos locales ya estaban sincronizados en la nube.'
+                        });
+                      } catch (err) {
+                        setUserFeedback({
+                          type: 'error',
+                          message: err instanceof Error ? err.message : 'Error al sincronizar datos locales.'
+                        });
+                      } finally {
+                        setCloudBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center space-x-1.5 shrink-0 transition-colors"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span>{cloudBusy ? 'Subiendo...' : 'Subir Faltantes'}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Pending Join Requests */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center space-x-2">
+                    <Laptop className="w-4 h-4" />
+                    <span>Solicitudes Pendientes de Nuevos Equipos ({joinRequests.length})</span>
+                  </h4>
+                </div>
+
+                {joinRequests.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500 bg-slate-950/40 rounded-xl border border-slate-800">
+                    No hay solicitudes pendientes. Cuando otro equipo inicie sesión con su propia cuenta Google y solicite acceso, aparecerá aquí.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {joinRequests.map((req) => (
+                      <div
+                        key={req.uid}
+                        className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            {req.displayName || req.email}
+                          </div>
+                          <div className="text-[11px] font-mono text-cyan-300 truncate">
+                            {req.email}
+                          </div>
+                          {req.note && (
+                            <div className="text-[11px] text-amber-200 mt-1">
+                              Estación / Nota: <strong>{req.note}</strong>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={async () => {
+                              if (!onApproveJoinRequest) return;
+                              setCloudBusy(true);
+                              try {
+                                await onApproveJoinRequest(req, 'member');
+                                setUserFeedback({
+                                  type: 'success',
+                                  message: `Equipo ${req.email} autorizado como Operativo.`
+                                });
+                              } finally {
+                                setCloudBusy(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center space-x-1 transition-colors"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Aprobar Operativo</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={async () => {
+                              if (!onApproveJoinRequest) return;
+                              setCloudBusy(true);
+                              try {
+                                await onApproveJoinRequest(req, 'admin');
+                                setUserFeedback({
+                                  type: 'success',
+                                  message: `Equipo ${req.email} autorizado como Administrador.`
+                                });
+                              } finally {
+                                setCloudBusy(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center space-x-1 transition-colors"
+                          >
+                            <Shield className="w-3.5 h-3.5" />
+                            <span>Aprobar Admin</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={async () => {
+                              if (!onRejectJoinRequest) return;
+                              setCloudBusy(true);
+                              try {
+                                await onRejectJoinRequest(req.uid);
+                                setUserFeedback({
+                                  type: 'success',
+                                  message: `Solicitud de ${req.email} rechazada.`
+                                });
+                              } finally {
+                                setCloudBusy(false);
+                              }
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-400 transition-colors"
+                            title="Rechazar solicitud"
+                          >
+                            <UserX className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Approved Team Members */}
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center space-x-2">
+                  <Users className="w-4 h-4" />
+                  <span>Cuentas Google Autorizadas ({teamMembers.length})</span>
+                </h4>
+
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 flex items-center justify-between">
+                  <div>
+                    <span className="font-bold text-white">ClaudiaZapata138@gmail.com</span>
+                    <span className="text-slate-400 ml-2">(Administradora Principal Permanente)</span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-indigo-950 border border-indigo-800 text-indigo-300 text-[10px] font-bold uppercase">
+                    Admin Principal
+                  </span>
+                </div>
+
+                {teamMembers.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500 bg-slate-950/40 rounded-xl border border-slate-800">
+                    Aún no hay cuentas adicionales agregadas. También pueden conectar otros equipos iniciando sesión directamente con ClaudiaZapata138@gmail.com.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {teamMembers.map((member) => (
+                      <div
+                        key={member.uid}
+                        className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center space-x-2">
+                            <span className="text-xs font-bold text-white truncate">
+                              {member.displayName || member.email}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                member.active
+                                  ? member.accessLevel === 'admin'
+                                    ? 'bg-indigo-950 text-indigo-300 border border-indigo-800'
+                                    : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                  : 'bg-slate-800 text-slate-400 border border-slate-700'
+                              }`}
+                            >
+                              {!member.active
+                                ? 'Suspendido'
+                                : member.accessLevel === 'admin'
+                                ? 'Admin'
+                                : 'Operativo'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                            {member.email}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center space-x-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={async () => {
+                              if (!onUpdateTeamMember) return;
+                              setCloudBusy(true);
+                              try {
+                                await onUpdateTeamMember(member, {
+                                  accessLevel: member.accessLevel === 'admin' ? 'member' : 'admin'
+                                });
+                              } finally {
+                                setCloudBusy(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+                          >
+                            {member.accessLevel === 'admin' ? 'Hacer Operativo' : 'Hacer Admin'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={async () => {
+                              if (!onUpdateTeamMember) return;
+                              setCloudBusy(true);
+                              try {
+                                await onUpdateTeamMember(member, { active: !member.active });
+                              } finally {
+                                setCloudBusy(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+                          >
+                            {member.active ? 'Pausar' : 'Activar'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={cloudBusy}
+                            onClick={() => {
+                              if (!onRemoveTeamMember) return;
+                              setConfirmAction({
+                                title: 'Revocar acceso en la nube',
+                                message: `¿Revocar el acceso en tiempo real para ${member.email}? Ese equipo dejará de recibir actualizaciones del taller.`,
+                                confirmLabel: 'Revocar Acceso',
+                                variant: 'danger',
+                                onConfirm: async () => {
+                                  setCloudBusy(true);
+                                  try {
+                                    await onRemoveTeamMember(member.uid);
+                                  } finally {
+                                    setCloudBusy(false);
+                                  }
+                                }
+                              });
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-800/60 hover:bg-rose-950 text-slate-400 hover:text-rose-400 transition-colors"
+                            title="Revocar acceso"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1282,6 +1695,20 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmAction)}
+        title={confirmAction?.title || ''}
+        message={confirmAction?.message || ''}
+        confirmLabel={confirmAction?.confirmLabel || 'Confirmar'}
+        variant={confirmAction?.variant || 'danger'}
+        onConfirm={() => {
+          const fn = confirmAction?.onConfirm;
+          setConfirmAction(null);
+          if (fn) void fn();
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 };

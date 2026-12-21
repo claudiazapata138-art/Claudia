@@ -358,9 +358,28 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         notes: 'Temperatura 115°C, presión 4.2 bar, refilar al borde.'
       },
       {
+        id: 'uv_sectorizado',
+        name: 'UV Sectorizado',
+        status: 'pending',
+        machine: 'Serigrafia UV 1',
+        required: false,
+        customFinishingDetail: 'No aplica',
+        notes: 'Sin barniz UV sectorizado.'
+      },
+      {
+        id: 'repujado',
+        name: 'Repujado',
+        status: 'pending',
+        machine: 'Prensa de Repujado',
+        required: true,
+        customFinishingDetail: 'Relieve Braille medicinal obligatorio',
+        notes: 'Verificar altura de puntos Braille con micrómetro según norma sanitaria.'
+      },
+      {
         id: 'mounting',
         name: 'Contraplacado',
         status: 'pending',
+        machine: 'Mesa de Contraplacado',
         required: false,
         customFinishingDetail: 'No aplica para este producto',
         notes: 'Pasa directo a inspección de pliegos.'
@@ -369,21 +388,23 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         id: 'sheet_inspection',
         name: 'Revisión de Pliegos',
         status: 'pending',
+        machine: 'Mesa de Inspección',
         required: true,
         customFinishingDetail: '100% control de repinte y densidad Pantone 300C',
         notes: 'Verificar secado completo antes de ingresar a troqueladora.'
       },
       {
-        id: 'perforation',
-        name: 'Perforación',
+        id: 'corte',
+        name: 'Corte',
         status: 'pending',
+        machine: 'Guillotina',
         required: false,
         customFinishingDetail: 'No aplica',
-        notes: 'Estuche farmacéutico sin perforación.'
+        notes: 'Pasa directo a troquelado.'
       },
       {
-        id: 'die_cut',
-        name: 'Corte & Troquelado',
+        id: 'troquelado',
+        name: 'Troquelado',
         status: 'pending',
         machine: 'Troqueladora 1',
         operatorName: 'Miguel',
@@ -395,6 +416,7 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         id: 'quality',
         name: 'Control de Calidad',
         status: 'pending',
+        machine: 'Mesa de Control QC',
         required: true,
         customFinishingDetail: 'Inspección espectrofotométrica y legibilidad táctil de Braille',
         notes: 'Prueba de armado automático en línea.'
@@ -403,6 +425,7 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         id: 'dispatch',
         name: 'Empaque & Despacho',
         status: 'pending',
+        machine: 'Zona de Despacho Logístico',
         required: true,
         customFinishingDetail: 'Cajas de 500 estuches planos con etiqueta de trazabilidad',
         notes: 'Flejado en palet europeo estándar.'
@@ -476,9 +499,29 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         notes: 'Plastificado mate tacto terciopelo en marcha.'
       },
       {
+        id: 'uv_sectorizado',
+        name: 'UV Sectorizado',
+        status: 'pending',
+        machine: 'Serigrafia UV 1',
+        operatorName: 'Eusebio',
+        required: true,
+        customFinishingDetail: 'UV Sectorizado en título de portada',
+        notes: 'Brillo selectivo serigráfico sobre logotipo.'
+      },
+      {
+        id: 'repujado',
+        name: 'Repujado',
+        status: 'pending',
+        machine: 'Prensa de Repujado',
+        required: false,
+        customFinishingDetail: 'No aplica',
+        notes: 'Sin repujado.'
+      },
+      {
         id: 'mounting',
         name: 'Contraplacado',
         status: 'pending',
+        machine: 'Mesa de Contraplacado',
         required: false,
         customFinishingDetail: 'No aplica para este catálogo',
         notes: 'Pasa directo a revisión.'
@@ -487,21 +530,14 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         id: 'sheet_inspection',
         name: 'Revisión de Pliegos',
         status: 'pending',
+        machine: 'Mesa de Inspección',
         required: true,
         customFinishingDetail: 'Revisión hoja por hoja de cuadernillos interiores',
         notes: 'Verificar alce de páginas correlativas.'
       },
       {
-        id: 'perforation',
-        name: 'Perforación',
-        status: 'pending',
-        required: false,
-        customFinishingDetail: 'No aplica (lomo pegado)',
-        notes: 'No requiere perforación.'
-      },
-      {
-        id: 'die_cut',
-        name: 'Corte & Troquelado',
+        id: 'corte',
+        name: 'Corte',
         status: 'pending',
         machine: 'Guillotina',
         operatorName: 'Hector',
@@ -510,9 +546,19 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         notes: 'Corte limpio con cuchilla de carburo afilada.'
       },
       {
+        id: 'troquelado',
+        name: 'Troquelado',
+        status: 'pending',
+        machine: 'Troqueladora 1',
+        required: false,
+        customFinishingDetail: 'No aplica',
+        notes: 'Corte recto sin matriz.'
+      },
+      {
         id: 'quality',
         name: 'Control de Calidad',
         status: 'pending',
+        machine: 'Mesa de Control QC',
         required: true,
         customFinishingDetail: 'Inspección de lomo y cuadre de tapas 180°',
         notes: 'Control de adherencia del encolado PUR.'
@@ -521,6 +567,7 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         id: 'dispatch',
         name: 'Empaque & Despacho',
         status: 'pending',
+        machine: 'Zona de Despacho Logístico',
         required: true,
         customFinishingDetail: 'Termoencogido en paquetes de 20 catálogos',
         notes: 'Protección en film retráctil transparente.'
@@ -578,13 +625,15 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
         timerElapsedSeconds: 610,
         notes: 'Puesta a punto de tintas especiales y fondo blanco.'
       },
-      { id: 'laminating', name: 'Plastificado', status: 'pending' },
-      { id: 'mounting', name: 'Contraplacado', status: 'pending' },
-      { id: 'sheet_inspection', name: 'Revisión de Pliegos', status: 'pending' },
-      { id: 'perforation', name: 'Perforación', status: 'pending' },
-      { id: 'die_cut', name: 'Corte & Troquelado', status: 'pending' },
-      { id: 'quality', name: 'Control de Calidad', status: 'pending' },
-      { id: 'dispatch', name: 'Empaque & Despacho', status: 'pending' }
+      { id: 'laminating', name: 'Plastificado', status: 'pending', machine: 'Plastificadora' },
+      { id: 'uv_sectorizado', name: 'UV Sectorizado', status: 'pending', machine: 'Serigrafia UV 1' },
+      { id: 'repujado', name: 'Repujado', status: 'pending', machine: 'Prensa de Repujado' },
+      { id: 'mounting', name: 'Contraplacado', status: 'pending', machine: 'Mesa de Contraplacado' },
+      { id: 'sheet_inspection', name: 'Revisión de Pliegos', status: 'pending', machine: 'Mesa de Inspección' },
+      { id: 'corte', name: 'Corte', status: 'pending', machine: 'Guillotina' },
+      { id: 'troquelado', name: 'Troquelado', status: 'pending', machine: 'Troqueladora 1' },
+      { id: 'quality', name: 'Control de Calidad', status: 'pending', machine: 'Mesa de Control QC' },
+      { id: 'dispatch', name: 'Empaque & Despacho', status: 'pending', machine: 'Zona de Despacho Logístico' }
     ],
     history: [
       {
@@ -620,14 +669,16 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
     totalPrice: 3250,
     currency: '$',
     stages: [
-      { id: 'printing', name: 'Impresión', status: 'pending' },
-      { id: 'laminating', name: 'Plastificado', status: 'pending' },
-      { id: 'mounting', name: 'Contraplacado', status: 'pending' },
-      { id: 'sheet_inspection', name: 'Revisión de Pliegos', status: 'pending' },
-      { id: 'perforation', name: 'Perforación', status: 'pending' },
-      { id: 'die_cut', name: 'Corte & Troquelado', status: 'pending' },
-      { id: 'quality', name: 'Control de Calidad', status: 'pending' },
-      { id: 'dispatch', name: 'Empaque & Despacho', status: 'pending' }
+      { id: 'printing', name: 'Impresión', status: 'pending', machine: 'Komori offset' },
+      { id: 'laminating', name: 'Plastificado', status: 'pending', machine: 'Plastificadora' },
+      { id: 'uv_sectorizado', name: 'UV Sectorizado', status: 'pending', machine: 'Serigrafia UV 1' },
+      { id: 'repujado', name: 'Repujado', status: 'pending', machine: 'Prensa de Repujado' },
+      { id: 'mounting', name: 'Contraplacado', status: 'pending', machine: 'Mesa de Contraplacado' },
+      { id: 'sheet_inspection', name: 'Revisión de Pliegos', status: 'pending', machine: 'Mesa de Inspección' },
+      { id: 'corte', name: 'Corte', status: 'pending', machine: 'Guillotina' },
+      { id: 'troquelado', name: 'Troquelado', status: 'pending', machine: 'Troqueladora 1' },
+      { id: 'quality', name: 'Control de Calidad', status: 'pending', machine: 'Mesa de Control QC' },
+      { id: 'dispatch', name: 'Empaque & Despacho', status: 'pending', machine: 'Zona de Despacho Logístico' }
     ],
     history: [
       {
@@ -663,16 +714,19 @@ export const INITIAL_ORDERS: ProductionOrder[] = [
     currency: '$',
     stages: [
       { id: 'printing', name: 'Impresión', status: 'completed', machine: 'Komori offset', operatorName: 'Serapio' },
-      { id: 'laminating', name: 'Plastificado', status: 'completed' },
-      { id: 'mounting', name: 'Contraplacado', status: 'completed' },
-      { id: 'sheet_inspection', name: 'Revisión de Pliegos', status: 'completed' },
-      { id: 'perforation', name: 'Perforación', status: 'completed' },
-      { id: 'die_cut', name: 'Corte & Troquelado', status: 'completed', machine: 'Guillotina', operatorName: 'Hector' },
-      { id: 'quality', name: 'Control de Calidad', status: 'completed', operatorName: 'Fernando' },
+      { id: 'laminating', name: 'Plastificado', status: 'completed', machine: 'Plastificadora' },
+      { id: 'uv_sectorizado', name: 'UV Sectorizado', status: 'completed', machine: 'Serigrafia UV 1' },
+      { id: 'repujado', name: 'Repujado', status: 'completed', machine: 'Prensa de Repujado' },
+      { id: 'mounting', name: 'Contraplacado', status: 'completed', machine: 'Mesa de Contraplacado' },
+      { id: 'sheet_inspection', name: 'Revisión de Pliegos', status: 'completed', machine: 'Mesa de Inspección' },
+      { id: 'corte', name: 'Corte', status: 'completed', machine: 'Guillotina', operatorName: 'Hector' },
+      { id: 'troquelado', name: 'Troquelado', status: 'completed', machine: 'Troqueladora 1', operatorName: 'Miguel' },
+      { id: 'quality', name: 'Control de Calidad', status: 'completed', machine: 'Mesa de Control QC', operatorName: 'Fernando' },
       {
         id: 'dispatch',
         name: 'Empaque & Despacho',
         status: 'completed',
+        machine: 'Zona de Despacho Logístico',
         completedAt: '2026-10-23T06:00:00Z',
         operatorName: 'Fernando',
         notes: '40 paquetes rotulados listos en muelle de carga.'

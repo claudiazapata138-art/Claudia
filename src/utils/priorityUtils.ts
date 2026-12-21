@@ -1,17 +1,18 @@
 import { OrderPriority } from '../types';
+import { safeParseDate } from './dateUtils';
 
 /**
  * Calculates priority automatically based on the deadline (deliveryDate)
- * - Vencida o entrega en ≤ 48 horas (≤ 2 días): Urgente
- * - Entrega en 3 a 4 días: Alta
- * - Entrega en 5 a 8 días: Normal
- * - Entrega en más de 8 días: Baja
+ * - Vencida o entrega en ≤ 24 horas: Urgente
+ * - Entrega en 2 a 3 días (≤ 72 horas): Alta
+ * - Entrega en 4 a 7 días (≤ 168 horas): Normal
+ * - Entrega en más de 7 días: Baja
  */
 export function calculateAutoPriority(deliveryDate: string, referenceDate: Date = new Date()): OrderPriority {
   if (!deliveryDate) return 'normal';
 
-  const delivery = new Date(deliveryDate);
-  if (isNaN(delivery.getTime())) return 'normal';
+  const delivery = safeParseDate(deliveryDate);
+  if (!delivery) return 'normal';
 
   const diffMs = delivery.getTime() - referenceDate.getTime();
   const diffHours = diffMs / (1000 * 60 * 60);
@@ -56,8 +57,8 @@ export function getAutoPriorityExplanation(deliveryDate: string, referenceDate: 
   daysRemaining: number;
   message: string;
 } {
-  const delivery = new Date(deliveryDate);
-  if (isNaN(delivery.getTime())) {
+  const delivery = safeParseDate(deliveryDate);
+  if (!delivery) {
     return { priority: 'normal', diffHours: 96, daysRemaining: 4, message: 'Fecha no definida (Normal)' };
   }
 

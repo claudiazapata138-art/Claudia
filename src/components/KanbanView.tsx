@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Printer,
   Clock,
@@ -70,6 +70,14 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
   const [sortBy, setSortBy] = useState<'priority' | 'delivery' | 'quantity'>('priority');
   const [displayMode, setDisplayMode] = useState<'list' | 'cards'>('list');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [sheetsDrafts, setSheetsDrafts] = useState<Record<string, string>>({});
+  const sheetsTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(sheetsTimersRef.current).forEach((timer) => clearTimeout(timer));
+    };
+  }, []);
 
   // Available printing machines dynamically from storage
   const printingMachines = storageService.getMachinesByStage('printing');
@@ -179,11 +187,47 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
     }
   };
 
-  const handleSheetsInRunChange = (orderId: string, sheets: number) => {
-    storageService.updateSheetsInRun(orderId, sheets, (currentUser || undefined) as any);
+  const commitSheetsInRun = (orderId: string, sheets: number) => {
+    const cleanSheets = Number.isFinite(sheets) ? Math.max(0, sheets) : 0;
+    const currentOrder = orders.find((o) => o.id === orderId);
+    const existingSheets = currentOrder?.sheetsInRun ?? 0;
+    if (existingSheets === cleanSheets) return;
+
     if (onUpdateSheetsInRun) {
-      onUpdateSheetsInRun(orderId, sheets);
+      onUpdateSheetsInRun(orderId, cleanSheets);
+    } else {
+      storageService.updateSheetsInRun(orderId, cleanSheets, (currentUser || undefined) as any);
     }
+  };
+
+  const handleSheetsDraftChange = (orderId: string, rawValue: string) => {
+    setSheetsDrafts((prev) => ({ ...prev, [orderId]: rawValue }));
+    if (sheetsTimersRef.current[orderId]) {
+      clearTimeout(sheetsTimersRef.current[orderId]);
+    }
+    const parsed = rawValue === '' ? 0 : Math.max(0, parseFloat(rawValue) || 0);
+    sheetsTimersRef.current[orderId] = setTimeout(() => {
+      delete sheetsTimersRef.current[orderId];
+      commitSheetsInRun(orderId, parsed);
+    }, 1200);
+  };
+
+  const handleSheetsDraftCommit = (orderId: string, rawValue?: string) => {
+    if (sheetsTimersRef.current[orderId]) {
+      clearTimeout(sheetsTimersRef.current[orderId]);
+      delete sheetsTimersRef.current[orderId];
+    }
+    const source = rawValue !== undefined ? rawValue : sheetsDrafts[orderId];
+    if (source !== undefined) {
+      const parsed = source === '' ? 0 : Math.max(0, parseFloat(source) || 0);
+      commitSheetsInRun(orderId, parsed);
+    }
+    setSheetsDrafts((prev) => {
+      if (!(orderId in prev)) return prev;
+      const next = { ...prev };
+      delete next[orderId];
+      return next;
+    });
   };
 
   return (
@@ -363,20 +407,22 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
             </button>
           )}
         </div>
-      ) : displayMode === 'list' ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+      ) : (
+        <>
+          {displayMode === 'list' && (
+            <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                  <th className="py-3 px-3 w-28">Cola / Prioridad</th>
-                  <th className="py-3 px-3 w-28">Entrega</th>
-                  <th className="py-3 px-3 w-32">OP / Cód.</th>
-                  <th className="py-3 px-3 min-w-[220px]">Cliente / Trabajo / Material</th>
-                  <th className="py-3 px-3 w-40">Saldo / Pliegos</th>
-                  <th className="py-3 px-3 w-44">Prensa</th>
-                  <th className="py-3 px-3 w-48">Cronómetro</th>
-                  <th className="py-3 px-3 w-52 text-right">Acciones</th>
+                  <th className="py-2.5 px-2 xl:px-2.5">Cola / Prioridad</th>
+                  <th className="py-2.5 px-2 xl:px-2.5">Entrega</th>
+                  <th className="py-2.5 px-2 xl:px-2.5">OP / Cód.</th>
+                  <th className="py-2.5 px-2 xl:px-2.5 min-w-[160px]">Cliente / Trabajo / Material</th>
+                  <th className="py-2.5 px-2 xl:px-2.5">Saldo / Pliegos</th>
+                  <th className="py-2.5 px-2 xl:px-2.5">Prensa</th>
+                  <th className="py-2.5 px-2 xl:px-2.5">Cronómetro</th>
+                  <th className="py-2.5 px-2 xl:px-2.5 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80 text-xs text-slate-200">
@@ -403,9 +449,9 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         }`}
                       >
                         {/* 1. Queue # & Priority */}
-                        <td className="py-3 px-3 whitespace-nowrap align-top">
-                          <div className="flex items-center space-x-1.5">
-                            <span className="w-6 h-5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono font-bold text-slate-300 flex items-center justify-center shrink-0">
+                        <td className="py-2.5 px-2 xl:px-2.5 whitespace-nowrap align-top">
+                          <div className="flex items-center space-x-1">
+                            <span className="w-6 h-5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono tabular-nums font-bold text-slate-300 flex items-center justify-center shrink-0">
                               #{index + 1}
                             </span>
                             <PriorityBadge
@@ -426,8 +472,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         </td>
 
                         {/* 2. Delivery Date */}
-                        <td className="py-3 px-3 whitespace-nowrap align-top">
-                          <span className="font-mono font-bold text-amber-300 text-xs block">
+                        <td className="py-2.5 px-2 xl:px-2.5 whitespace-nowrap align-top">
+                          <span className="font-mono tabular-nums font-bold text-amber-300 text-xs block">
                             {new Date(order.deliveryDate).toLocaleDateString([], {
                               month: 'short',
                               day: 'numeric',
@@ -447,9 +493,9 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         </td>
 
                         {/* 3. OP & Item Code */}
-                        <td className="py-3 px-3 whitespace-nowrap align-top">
+                        <td className="py-2.5 px-2 xl:px-2.5 align-top max-w-[135px]">
                           <div className="flex items-center space-x-1">
-                            <span className="font-mono text-xs font-black text-cyan-400 bg-cyan-950/80 px-2 py-0.5 rounded border border-cyan-800/60">
+                            <span className="font-mono tabular-nums text-xs font-black text-cyan-400 bg-cyan-950/80 px-2 py-0.5 rounded border border-cyan-800/60 whitespace-nowrap">
                               {order.id}
                             </span>
                             {hasNotes && (
@@ -458,7 +504,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                                 onClick={() =>
                                   setExpandedOrderId((prev) => (prev === order.id ? null : order.id))
                                 }
-                                className="p-1 rounded hover:bg-slate-800 text-cyan-400"
+                                className="p-1 rounded hover:bg-slate-800 text-cyan-400 shrink-0"
                                 title="Ver comentarios de acabados e instrucciones"
                               >
                                 {isExpanded ? (
@@ -470,14 +516,14 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                             )}
                           </div>
                           {order.itemCode && (
-                            <span className="mt-1 inline-block font-mono text-[10px] font-bold text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/60">
+                            <span className="mt-1 inline-block font-mono tabular-nums text-[10px] font-bold text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/60 truncate max-w-full">
                               {order.itemCode}
                             </span>
                           )}
                         </td>
 
                         {/* 4. Client / Job / Material */}
-                        <td className="py-3 px-3 align-top max-w-xs">
+                        <td className="py-2.5 px-2 xl:px-2.5 align-top max-w-[210px] xl:max-w-xs">
                           <div className="text-[11px] text-slate-400 font-semibold truncate" title={order.client}>
                             {order.client}
                           </div>
@@ -497,8 +543,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         </td>
 
                         {/* 5. Saldo & Pliegos en Tiraje */}
-                        <td className="py-3 px-3 whitespace-nowrap align-top">
-                          <div className="font-mono font-extrabold text-white text-xs">
+                        <td className="py-2.5 px-2 xl:px-2.5 whitespace-nowrap align-top">
+                          <div className="font-mono tabular-nums font-extrabold text-white text-xs">
                             Saldo: {formatQuantity(order.quantity)}
                           </div>
                           <div className="flex items-center space-x-1 mt-1.5">
@@ -507,14 +553,29 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                               step="any"
                               min="0"
                               disabled={!canEditPrinting}
-                              value={order.sheetsInRun !== undefined && order.sheetsInRun !== null ? order.sheetsInRun : ''}
+                              value={
+                                order.id in sheetsDrafts
+                                  ? sheetsDrafts[order.id]
+                                  : order.sheetsInRun !== undefined && order.sheetsInRun !== null
+                                  ? order.sheetsInRun
+                                  : ''
+                              }
                               placeholder="0"
                               onChange={(e) => {
                                 if (!canEditPrinting) return;
-                                const val = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
-                                handleSheetsInRunChange(order.id, val);
+                                handleSheetsDraftChange(order.id, e.target.value);
                               }}
-                              className={`w-20 bg-slate-950 border rounded px-2 py-0.5 text-xs text-cyan-300 font-mono font-bold text-right focus:outline-none ${
+                              onBlur={(e) => {
+                                if (!canEditPrinting) return;
+                                handleSheetsDraftCommit(order.id, e.target.value);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && canEditPrinting) {
+                                  handleSheetsDraftCommit(order.id, (e.target as HTMLInputElement).value);
+                                  (e.target as HTMLInputElement).blur();
+                                }
+                              }}
+                              className={`w-16 xl:w-20 bg-slate-950 border rounded px-1.5 py-0.5 text-xs text-cyan-300 font-mono tabular-nums font-bold text-right focus:outline-none ${
                                 canEditPrinting
                                   ? 'border-slate-700 hover:border-cyan-500 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-500'
                                   : 'border-slate-800 opacity-60 cursor-not-allowed'
@@ -526,14 +587,14 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         </td>
 
                         {/* 6. Machine Selector */}
-                        <td className="py-3 px-3 whitespace-nowrap align-top">
+                        <td className="py-2.5 px-2 xl:px-2.5 whitespace-nowrap align-top">
                           <select
                             value={assignedMachine}
                             disabled={!canEditPrinting}
                             onChange={(e) => {
                               if (canEditPrinting) handleChangeMachine(order.id, e.target.value);
                             }}
-                            className={`w-full max-w-[175px] bg-slate-950 border rounded-lg px-2 py-1 text-[11px] text-slate-200 font-medium focus:outline-none ${
+                            className={`w-full max-w-[140px] xl:max-w-[165px] bg-slate-950 border rounded-lg px-2 py-1 text-[11px] text-slate-200 font-medium focus:outline-none ${
                               canEditPrinting
                                 ? 'border-slate-700/80 focus:ring-1 focus:ring-cyan-500'
                                 : 'border-slate-800 opacity-60 cursor-not-allowed'
@@ -548,7 +609,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         </td>
 
                         {/* 7. Stopwatch */}
-                        <td className="py-3 px-3 align-top">
+                        <td className="py-2.5 px-2 xl:px-2.5 align-top">
                           <PrintStopwatch
                             order={order}
                             currentUser={currentUser}
@@ -558,8 +619,8 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                         </td>
 
                         {/* 8. Actions */}
-                        <td className="py-3 px-3 whitespace-nowrap text-right align-top">
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <td className="py-2.5 px-2 xl:px-2.5 text-right align-top">
+                          <div className="flex flex-wrap items-center justify-end gap-1">
                             {canEditPrinting ? (
                               <>
                                 {!isRunning && (
@@ -645,8 +706,9 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
             </table>
           </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+          )}
+
+        <div className={`${displayMode === 'list' ? 'md:hidden grid grid-cols-1 gap-3' : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4'}`}>
           {queueOrders.map((order, index) => {
             const printingStage = order.stages.find((s) => s.id === 'printing');
             const isUrgent = order.priority === 'urgente';
@@ -731,12 +793,27 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                           step="any"
                           min="0"
                           disabled={!canEditPrinting}
-                          value={order.sheetsInRun !== undefined && order.sheetsInRun !== null ? order.sheetsInRun : ''}
+                          value={
+                            order.id in sheetsDrafts
+                              ? sheetsDrafts[order.id]
+                              : order.sheetsInRun !== undefined && order.sheetsInRun !== null
+                              ? order.sheetsInRun
+                              : ''
+                          }
                           placeholder="0"
                           onChange={(e) => {
                             if (!canEditPrinting) return;
-                            const val = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
-                            handleSheetsInRunChange(order.id, val);
+                            handleSheetsDraftChange(order.id, e.target.value);
+                          }}
+                          onBlur={(e) => {
+                            if (!canEditPrinting) return;
+                            handleSheetsDraftCommit(order.id, e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && canEditPrinting) {
+                              handleSheetsDraftCommit(order.id, (e.target as HTMLInputElement).value);
+                              (e.target as HTMLInputElement).blur();
+                            }
                           }}
                           className={`w-24 bg-slate-900 border rounded px-2 py-0.5 text-xs text-cyan-300 font-mono font-bold text-right focus:outline-none shadow-inner ${
                             canEditPrinting
@@ -835,7 +912,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                 </div>
 
                 {/* Bottom Action Controls */}
-                <div className="flex items-center justify-between pt-3 border-t border-slate-800/80 text-xs mt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800/80 text-xs mt-1">
                   <button
                     onClick={() => onOpenTravelerModal(order)}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center space-x-1 text-xs"
@@ -845,7 +922,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
                     <span>Hoja de Ruta</span>
                   </button>
 
-                  <div className="flex items-center space-x-1.5">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
                     {canEditPrinting ? (
                       <>
                         {/* If waiting in queue: Start button */}
@@ -902,6 +979,7 @@ export const KanbanView: React.FC<KanbanViewProps> = ({
             );
           })}
         </div>
+        </>
       )}
     </div>
   );

@@ -35,7 +35,8 @@ import {
   Check,
   X,
   Sun,
-  Shield
+  Shield,
+  CircleDot
 } from 'lucide-react';
 import { ProductionOrder, ProcessStageId, OrderPriority, OrderOverallStatus, UserAccount } from '../types';
 import { PRINTING_STAGES, FINISHING_STAGES } from '../data/initialData';
@@ -43,6 +44,7 @@ import { exportOrdersToExcel } from '../services/excelService';
 import { PriorityBadge } from './PriorityBadge';
 import { getUserPermissions } from '../utils/permissions';
 import { formatQuantity } from '../utils/numberUtils';
+import { ConfirmModal } from './ConfirmModal';
 
 interface OrderListViewProps {
   orders: ProductionOrder[];
@@ -84,6 +86,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [editingOcOrderId, setEditingOcOrderId] = useState<string | null>(null);
   const [editingOcValue, setEditingOcValue] = useState<string>('');
+  const [orderToDeleteConfirm, setOrderToDeleteConfirm] = useState<ProductionOrder | null>(null);
 
   const handleStartEditOc = (order: ProductionOrder, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -307,10 +310,10 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
     <div className="space-y-6">
       {/* Role Context Notification Banner */}
       {currentUser?.roleTitle === 'Ventas' && (
-        <div className="p-3 bg-cyan-950/40 border border-cyan-800/70 rounded-xl flex items-center justify-between text-xs text-cyan-200 shadow-sm">
-          <div className="flex items-center space-x-2.5">
-            <Eye className="w-4 h-4 text-cyan-400 shrink-0" />
-            <div>
+        <div className="p-3 bg-cyan-950/40 border border-cyan-800/70 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-200 shadow-sm">
+          <div className="flex items-start sm:items-center space-x-2.5 min-w-0">
+            <Eye className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <span className="font-bold text-white">Ventas (Christian) — Seguimiento Comercial:</span>{' '}
               <span className="text-cyan-200/90">
                 Visualización de lista de órdenes y seguimiento de plazos de entrega. Sin edición de planta ni prioridades técnicas.
@@ -324,10 +327,10 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
       )}
 
       {currentUser?.roleTitle === 'Gerente' && (
-        <div className="p-3 bg-indigo-950/40 border border-indigo-800/70 rounded-xl flex items-center justify-between text-xs text-indigo-200 shadow-sm">
-          <div className="flex items-center space-x-2.5">
-            <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0" />
-            <div>
+        <div className="p-3 bg-indigo-950/40 border border-indigo-800/70 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-200 shadow-sm">
+          <div className="flex items-start sm:items-center space-x-2.5 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <span className="font-bold text-white">Gerente (Fernando) — Supervisión Gerencial Total:</span>{' '}
               <span className="text-indigo-200/90">
                 Control gerencial integral, visualización de lista y supervisión de precios y montos comerciales.
@@ -341,10 +344,10 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
       )}
 
       {currentUser?.roleTitle === 'Jefe de Planta' && (
-        <div className="p-3 bg-amber-950/40 border border-amber-800/70 rounded-xl flex items-center justify-between text-xs text-amber-200 shadow-sm">
-          <div className="flex items-center space-x-2.5">
-            <Wrench className="w-4 h-4 text-amber-400 shrink-0" />
-            <div>
+        <div className="p-3 bg-amber-950/40 border border-amber-800/70 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200 shadow-sm">
+          <div className="flex items-start sm:items-center space-x-2.5 min-w-0">
+            <Wrench className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <span className="font-bold text-white">Jefe de Planta (Maximo) — Supervisión de Planta:</span>{' '}
               <span className="text-amber-200/90">
                 Supervisión operativa de procesos en todas las estaciones, cambio de prioridades técnicas y máquinas de taller.
@@ -432,10 +435,10 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
       </div>
 
       {/* Filter and Search Toolbar */}
-      <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm space-y-3">
+      <div className="bg-slate-900 border border-slate-800 p-3 sm:p-4 rounded-2xl shadow-sm space-y-3">
         <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
           {/* Global search bar */}
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-0">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-cyan-400">
               <Search className="w-4 h-4" />
             </div>
@@ -443,8 +446,8 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscador global: Filtrar por OC, OP, Cliente, Ítem o Fecha de Entrega..."
-              className="w-full pl-9 pr-20 py-2 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+              placeholder="Buscar OC, OP, Cliente, Ítem o Entrega..."
+              className="w-full pl-9 pr-16 sm:pr-24 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500"
             />
             {searchTerm ? (
               <button
@@ -454,21 +457,21 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                 Limpiar ({filteredOrders.length})
               </button>
             ) : (
-              <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-[10px] text-slate-500 font-mono">
+              <div className="hidden sm:flex absolute inset-y-0 right-0 pr-3 items-center pointer-events-none text-[10px] text-slate-500 font-mono">
                 Datos de Excel
               </div>
             )}
           </div>
 
-          <div className="flex items-center space-x-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Automatic Priority Recalculation Button */}
             {onRecalculateAllPriorities && (
               <button
                 onClick={onRecalculateAllPriorities}
-                className="flex items-center justify-center space-x-1.5 px-3 py-2 bg-gradient-to-r from-cyan-950 to-blue-950 hover:from-cyan-900 hover:to-blue-900 text-cyan-300 border border-cyan-700/80 rounded-xl text-xs font-bold transition-all shadow-sm"
+                className="flex items-center justify-center space-x-1.5 px-2.5 sm:px-3 py-2 bg-gradient-to-r from-cyan-950 to-blue-950 hover:from-cyan-900 hover:to-blue-900 text-cyan-300 border border-cyan-700/80 rounded-xl text-xs font-bold transition-all shadow-sm"
                 title="Recalcular automáticamente la prioridad de todas las órdenes según su fecha de entrega (Urgente: ≤48h, Alta: 3-4d, Normal: 5-8d, Baja: >8d)"
               >
-                <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-spin shrink-0" />
                 <span>⚡ Modificación Automática</span>
               </button>
             )}
@@ -476,22 +479,22 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
             {/* Export to Excel button */}
             <button
               onClick={() => exportOrdersToExcel(filteredOrders)}
-              className="flex items-center justify-center space-x-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition-colors"
+              className="flex items-center justify-center space-x-1.5 px-2.5 sm:px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition-colors"
               title="Exportar órdenes visibles a archivo Excel (.xlsx)"
             >
-              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>Reporte Excel</span>
             </button>
 
             {/* Delete loaded data button with password */}
             <button
               onClick={onOpenClearDataModal}
-              className="flex items-center justify-center space-x-1.5 px-3 py-2 bg-rose-950/70 hover:bg-rose-900/90 text-rose-300 border border-rose-800/80 rounded-xl text-xs font-semibold transition-colors shadow-sm"
+              className="flex items-center justify-center space-x-1.5 px-2.5 sm:px-3 py-2 bg-rose-950/70 hover:bg-rose-900/90 text-rose-300 border border-rose-800/80 rounded-xl text-xs font-semibold transition-colors shadow-sm"
               title="Eliminar todos los datos cargados mediante contraseña de administrador"
             >
-              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-              <Lock className="w-3 h-3 text-rose-400" />
-              <span>Eliminar Datos (Contraseña)</span>
+              <Trash2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <Lock className="w-3 h-3 text-rose-400 shrink-0" />
+              <span>Eliminar Datos</span>
             </button>
           </div>
         </div>
@@ -602,22 +605,22 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
 
       {/* Orders Table Container */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-        <div className="p-4 bg-slate-950/60 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
+        <div className="p-3 sm:p-4 bg-slate-950/60 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-white uppercase tracking-wider">
               Órdenes de Producción ({filteredOrders.length})
             </h3>
             <span className="text-xs text-slate-500">
-              {filteredOrders.length === orders.length ? 'Todas las órdenes' : 'Filtradas'}
+              {filteredOrders.length === activeOrders.length ? 'Todas las órdenes' : 'Filtradas'}
             </span>
           </div>
-          <div className="text-xs text-slate-400">
-            Haz clic en una fila para ver el detalle de estaciones y bitácora
+          <div className="text-[11px] sm:text-xs text-slate-400">
+            Toca una orden para ver detalle de estaciones y bitácora
           </div>
         </div>
 
         {filteredOrders.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 space-y-3">
+          <div className="p-8 sm:p-12 text-center text-slate-400 space-y-3">
             <Layers className="w-12 h-12 text-slate-600 mx-auto" />
             <h4 className="text-base font-semibold text-slate-300">
               No se encontraron órdenes con los filtros seleccionados
@@ -638,22 +641,363 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <>
+            {/* Mobile Card View (< md) */}
+            <div className="md:hidden divide-y divide-slate-800/80">
+              {filteredOrders.map((order) => {
+                const isExpanded = expandedOrderId === order.id;
+                const currentStageDef = PRINTING_STAGES.find((s) => s.id === order.currentStageId);
+                const isInFinishing = order.stages.find((s) => s.id === 'printing')?.status === 'completed';
+                const completedFinishingCount = order.stages.filter((s) => s.id !== 'printing' && s.status === 'completed').length;
+
+                return (
+                  <div
+                    key={order.id}
+                    onClick={() => toggleExpand(order.id)}
+                    className={`p-3 space-y-2.5 transition-colors ${isExpanded ? 'bg-slate-800/30' : 'hover:bg-slate-800/20'}`}
+                  >
+                    {/* Top row: Priority + Delivery + OP + Chevron */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="font-mono tabular-nums font-bold text-cyan-400 bg-cyan-950/70 border border-cyan-800/60 px-2 py-0.5 rounded text-xs">
+                          {order.id}
+                        </span>
+                        {order.itemCode && (
+                          <span className="font-mono tabular-nums text-[10px] font-bold text-amber-300 bg-amber-950/40 border border-amber-800/60 px-1.5 py-0.5 rounded">
+                            {order.itemCode}
+                          </span>
+                        )}
+                        <div onClick={(e) => e.stopPropagation()}>
+                          <PriorityBadge
+                            priority={order.priority}
+                            priorityMode={order.priorityMode || 'auto'}
+                            deliveryDate={order.deliveryDate}
+                            orderId={order.id}
+                            size="sm"
+                            interactive={perms.canChangePriority}
+                            onUpdatePriority={(newP, newMode) => {
+                              if (onUpdatePriority) onUpdatePriority(order.id, newP, newMode);
+                            }}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="text-right tabular-nums">
+                          {getDeliveryStatus(order.deliveryDate, order.status)}
+                        </div>
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4 text-cyan-400 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Active finishing tags */}
+                    {(order.inRevision || order.inDieCut || order.inThreading || order.inMounting || order.inSpotUv || order.inLaminating || order.inFoils || order.inPerforation || order.readyForAudit || order.readyForDelivery) && (
+                      <div className="flex flex-wrap gap-1">
+                        {order.inRevision && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-amber-200 bg-amber-950/90 border border-amber-500/80 px-1.5 py-0.5 rounded">
+                            <Eye className="w-2.5 h-2.5 text-amber-300" />
+                            <span>En Revisión</span>
+                          </span>
+                        )}
+                        {order.inDieCut && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-indigo-200 bg-indigo-950/90 border border-indigo-500/80 px-1.5 py-0.5 rounded">
+                            <Scissors className="w-2.5 h-2.5 text-indigo-300" />
+                            <span>En Troquelado</span>
+                          </span>
+                        )}
+                        {order.inThreading && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-fuchsia-200 bg-fuchsia-950/90 border border-fuchsia-500/80 px-1.5 py-0.5 rounded">
+                            <Link2 className="w-2.5 h-2.5 text-fuchsia-300" />
+                            <span>En Enhebrado</span>
+                          </span>
+                        )}
+                        {order.inMounting && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-teal-200 bg-teal-950/90 border border-teal-500/80 px-1.5 py-0.5 rounded">
+                            <Layers className="w-2.5 h-2.5 text-teal-300" />
+                            <span>En Contraplacado</span>
+                          </span>
+                        )}
+                        {order.inSpotUv && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-lime-200 bg-lime-950/90 border border-lime-500/80 px-1.5 py-0.5 rounded">
+                            <Sun className="w-2.5 h-2.5 text-lime-300" />
+                            <span>En UV Sectorizado</span>
+                          </span>
+                        )}
+                        {order.inLaminating && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-orange-200 bg-orange-950/90 border border-orange-500/80 px-1.5 py-0.5 rounded">
+                            <Shield className="w-2.5 h-2.5 text-orange-300" />
+                            <span>En Plastificado</span>
+                          </span>
+                        )}
+                        {order.inFoils && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-yellow-200 bg-yellow-950/90 border border-yellow-500/80 px-1.5 py-0.5 rounded">
+                            <Sparkles className="w-2.5 h-2.5 text-yellow-300" />
+                            <span>En Foils</span>
+                          </span>
+                        )}
+                        {order.inPerforation && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-rose-200 bg-rose-950/90 border border-rose-500/80 px-1.5 py-0.5 rounded">
+                            <CircleDot className="w-2.5 h-2.5 text-rose-300" />
+                            <span>En Perforación</span>
+                          </span>
+                        )}
+                        {order.readyForAudit && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-violet-200 bg-violet-950/90 border border-violet-600/80 px-1.5 py-0.5 rounded">
+                            <ClipboardCheck className="w-2.5 h-2.5 text-violet-300" />
+                            <span>Listo Auditoría</span>
+                          </span>
+                        )}
+                        {order.readyForDelivery && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-sky-200 bg-sky-950/90 border border-sky-500/80 px-1.5 py-0.5 rounded">
+                            <Truck className="w-2.5 h-2.5 text-sky-300" />
+                            <span>Listo por Entregar</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Client & Job Name */}
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-400 truncate">{order.client}</div>
+                      <div className="font-bold text-sm text-white line-clamp-2 mt-0.5">
+                        {order.jobName || order.productType}
+                      </div>
+                      {order.paper && order.paper !== 'Papel Estándar' && order.paper !== 'Material Estándar' && (
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                          <span className="text-slate-500">Material:</span> {order.paper}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Metrics & OC */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800/80 rounded-xl px-2.5 py-2 text-xs">
+                      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                        <span className="text-[10px] uppercase text-slate-500 font-semibold">OC:</span>
+                        {editingOcOrderId === order.id ? (
+                          <div className="flex items-center space-x-1">
+                            <input
+                              type="text"
+                              value={editingOcValue}
+                              onChange={(e) => setEditingOcValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveEditOc(order.id);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  handleCancelEditOc();
+                                }
+                              }}
+                              placeholder="N° OC..."
+                              autoFocus
+                              className="w-20 bg-slate-950 border border-indigo-500 rounded px-1.5 py-0.5 text-xs font-mono text-indigo-200 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={(e) => handleSaveEditOc(order.id, e)}
+                              className="p-1 rounded bg-emerald-600 text-white"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleCancelEditOc(e)}
+                              className="p-1 rounded bg-slate-800 text-slate-300"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : order.purchaseOrder ? (
+                          perms.canEditOrders && onUpdatePurchaseOrder ? (
+                            <button
+                              type="button"
+                              onClick={(e) => handleStartEditOc(order, e)}
+                              className="inline-flex items-center space-x-1 font-mono font-bold text-indigo-300 bg-indigo-950/50 border border-indigo-800/70 px-1.5 py-0.5 rounded text-[11px]"
+                            >
+                              <span>{order.purchaseOrder}</span>
+                              <Edit className="w-2.5 h-2.5 text-indigo-400" />
+                            </button>
+                          ) : (
+                            <span className="font-mono font-bold text-indigo-300 text-[11px]">{order.purchaseOrder}</span>
+                          )
+                        ) : perms.canEditOrders && onUpdatePurchaseOrder ? (
+                          <button
+                            type="button"
+                            onClick={(e) => handleStartEditOc(order, e)}
+                            className="text-[11px] font-semibold text-indigo-300 bg-indigo-950/30 border border-dashed border-indigo-700/70 px-1.5 py-0.5 rounded"
+                          >
+                            + OC
+                          </button>
+                        ) : (
+                          <span className="text-slate-600">—</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 tabular-nums">
+                        <div>
+                          <span className="text-[10px] uppercase text-slate-500 mr-1">Saldo:</span>
+                          <span className="font-mono font-bold text-cyan-300">{formatQuantity(order.quantity)}</span>
+                        </div>
+                        {perms.canViewPrices && (
+                          <div className="font-mono font-bold text-emerald-400">
+                            {order.currency === 'S/' ? '$' : (order.currency || '$')}{' '}
+                            {(order.totalPrice || (order.unitPrice ? order.unitPrice * order.quantity : 0)).toLocaleString(undefined, {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Stage Progress & Actions */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-white truncate">
+                          {currentStageDef?.shortName || currentStageDef?.name || order.currentStageId}
+                        </span>
+                        {getStatusBadge(order.status)}
+                      </div>
+
+                      <div className="flex items-center space-x-1.5">
+                        <div className="flex-1 bg-slate-800 rounded-full h-1.5 overflow-hidden flex">
+                          {FINISHING_STAGES.map((stageDef) => {
+                            const st = order.stages.find((s) => s.id === stageDef.id);
+                            const isCompleted = st?.status === 'completed';
+                            const isInProgress = st?.status === 'in_progress';
+                            const isBlocked = st?.status === 'blocked';
+                            return (
+                              <div
+                                key={stageDef.id}
+                                className={`flex-1 border-r border-slate-950 last:border-0 ${
+                                  isCompleted
+                                    ? 'bg-emerald-500'
+                                    : isInProgress
+                                    ? 'bg-amber-400 animate-pulse'
+                                    : isBlocked
+                                    ? 'bg-rose-500'
+                                    : 'bg-slate-800'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <span className="font-mono tabular-nums text-[10px] text-cyan-400 font-semibold shrink-0">
+                          {completedFinishingCount}/9
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center gap-2">
+                          {perms.canUpdateStages && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenStageModal(order, order.currentStageId)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 text-cyan-300 text-[11px] font-semibold flex items-center space-x-1"
+                            >
+                              <Wrench className="w-3 h-3" />
+                              <span>Actualizar</span>
+                            </button>
+                          )}
+                          {(isInFinishing || order.status === 'finalizada' || perms.canEditOrders) &&
+                            (perms.canUpdateStages || perms.canEditOrders) &&
+                            onMarkDelivered && (
+                              <button
+                                type="button"
+                                onClick={() => onMarkDelivered(order.id)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center space-x-1"
+                                title="Marcar como Entregada y eliminar de Lista de Órdenes y Total"
+                              >
+                                <PackageCheck className="w-3 h-3" />
+                                <span>Entregado</span>
+                              </button>
+                            )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenTravelerModal(order)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold flex items-center space-x-1"
+                        >
+                          <Printer className="w-3 h-3 text-cyan-400" />
+                          <span>Hoja Ruta</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Expanded details on mobile */}
+                    {isExpanded && (
+                      <div className="pt-2.5 mt-2.5 border-t border-slate-800 space-y-2.5 text-xs" onClick={(e) => e.stopPropagation()}>
+                        <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
+                          <div>
+                            <span className="text-[10px] text-slate-500 uppercase block">Comentario Acabados (Excel):</span>
+                            <p className={order.finishingDetails ? 'text-slate-100' : 'text-slate-500 italic'}>
+                              {order.finishingDetails || 'Sin comentario de acabados.'}
+                            </p>
+                          </div>
+                          {order.specialInstructions && (
+                            <div>
+                              <span className="text-[10px] text-amber-400 uppercase block">Instrucciones Especiales:</span>
+                              <p className="text-amber-200">{order.specialInstructions}</p>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {perms.canEditOrders && (
+                            <button
+                              onClick={() => onOpenEditModal(order)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-xs font-semibold flex items-center space-x-1"
+                            >
+                              <Edit className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Editar OP</span>
+                            </button>
+                          )}
+                          {perms.canDeleteOrders && (
+                            <button
+                              onClick={() => setOrderToDeleteConfirm(order)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-950/60 text-rose-300 border border-rose-800/60 text-xs font-semibold flex items-center space-x-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Eliminar</span>
+                            </button>
+                          )}
+                          {perms.canUpdateStages && (
+                            <button
+                              onClick={() => onQuickAdvance(order)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold text-xs flex items-center space-x-1"
+                            >
+                              <span>Avanzar Estación</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View (md+) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] uppercase tracking-wider text-slate-300 font-bold">
-                  <th className="py-3 px-3 w-24">Prioridad</th>
-                  <th className="py-3 px-3 w-36">Fecha de Entrega</th>
-                  <th className="py-3 px-3 w-28">Cód. Ítem</th>
-                  <th className="py-3 px-3 w-28">OC</th>
-                  <th className="py-3 px-3 w-28">OP</th>
-                  <th className="py-3 px-4 min-w-[150px]">Cliente</th>
-                  <th className="py-3 px-4 min-w-[190px]">Ítem</th>
-                  <th className="py-3 px-3 w-28 text-right">Saldo</th>
+                  <th className="py-2.5 px-2 xl:px-3 whitespace-nowrap">Prioridad</th>
+                  <th className="py-2.5 px-2 xl:px-3 whitespace-nowrap">Entrega</th>
+                  <th className="py-2.5 px-2 xl:px-3 whitespace-nowrap">Cód. Ítem</th>
+                  <th className="py-2.5 px-2 xl:px-3 whitespace-nowrap">OC</th>
+                  <th className="py-2.5 px-2 xl:px-3 whitespace-nowrap">OP</th>
+                  <th className="py-2.5 px-2.5 xl:px-3">Cliente</th>
+                  <th className="py-2.5 px-2.5 xl:px-3">Ítem</th>
+                  <th className="py-2.5 px-2 xl:px-3 text-right whitespace-nowrap">Saldo</th>
                   {perms.canViewPrices && (
-                    <th className="py-3 px-3 w-32 text-right">Precio Total</th>
+                    <th className="py-2.5 px-2 xl:px-3 text-right whitespace-nowrap">Precio Total</th>
                   )}
-                  <th className="py-3 px-3 w-44">Etapa Actual</th>
+                  <th className="py-2.5 px-2.5 xl:px-3 whitespace-nowrap">Etapa Actual</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80 text-xs text-slate-200">
@@ -675,7 +1019,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                         }`}
                       >
                         {/* 1. Prioridad: Insignia visual interactiva con cálculo automático */}
-                        <td className="py-3.5 px-3 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap align-top" onClick={(e) => e.stopPropagation()}>
                           <PriorityBadge
                             priority={order.priority}
                             priorityMode={order.priorityMode || 'auto'}
@@ -692,12 +1036,12 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                         </td>
 
                         {/* 2. Fecha de Entrega (Segunda columna, letra grande legible) */}
-                        <td className="py-3.5 px-3 whitespace-nowrap">
+                        <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap align-top tabular-nums">
                           {getDeliveryStatus(order.deliveryDate, order.status)}
                         </td>
 
                         {/* 3. Cód. Ítem */}
-                        <td className="py-3.5 px-3 whitespace-nowrap font-mono text-xs">
+                        <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap font-mono tabular-nums text-xs align-top">
                           {order.itemCode ? (
                             <span className="font-bold text-amber-300 bg-amber-950/40 border border-amber-800/60 px-1.5 py-0.5 rounded">
                               {order.itemCode}
@@ -709,7 +1053,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
 
                         {/* 4. OC (Orden de Compra) */}
                         <td
-                          className="py-3.5 px-3 whitespace-nowrap font-mono text-xs"
+                          className="py-2.5 px-2 xl:px-3 whitespace-nowrap font-mono tabular-nums text-xs align-top"
                           onClick={(e) => {
                             if (editingOcOrderId === order.id) {
                               e.stopPropagation();
@@ -786,8 +1130,8 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                         </td>
 
                         {/* 5. OP (Excel) */}
-                        <td className="py-3.5 px-3 whitespace-nowrap font-mono font-bold text-cyan-400 text-xs">
-                          <div className="flex items-center space-x-1.5">
+                        <td className="py-2.5 px-2 xl:px-3 font-mono tabular-nums font-bold text-cyan-400 text-xs align-top max-w-[145px]">
+                          <div className="flex items-center space-x-1 whitespace-nowrap">
                             <span>{order.id}</span>
                             {isExpanded ? (
                               <ChevronUp className="w-3 h-3 text-cyan-400 shrink-0" />
@@ -886,6 +1230,19 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                               <span>En Foils</span>
                             </span>
                           )}
+                          {order.inPerforation && (
+                            <span
+                              className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-rose-200 bg-rose-950/90 border border-rose-500/80 px-1.5 py-0.5 rounded"
+                              title={
+                                order.inPerforationAt
+                                  ? `Marcado por ${order.inPerforationBy || 'Acabados'} el ${new Date(order.inPerforationAt).toLocaleString()}`
+                                  : 'En Perforación'
+                              }
+                            >
+                              <CircleDot className="w-2.5 h-2.5 text-rose-300" />
+                              <span>En Perforación</span>
+                            </span>
+                          )}
                           {order.readyForAudit && (
                             <span
                               className="mt-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-violet-200 bg-violet-950/90 border border-violet-600/80 px-1.5 py-0.5 rounded"
@@ -915,18 +1272,18 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                         </td>
 
                         {/* 5. Cliente (Excel) */}
-                        <td className="py-3.5 px-4 font-semibold text-white">
-                          <div className="line-clamp-1 text-sm">{order.client}</div>
+                        <td className="py-2.5 px-2.5 xl:px-3 font-semibold text-white align-top max-w-[155px] xl:max-w-[200px]">
+                          <div className="truncate text-xs xl:text-sm" title={order.client}>{order.client}</div>
                         </td>
 
                         {/* 6. Ítem (Excel) */}
-                        <td className="py-3.5 px-4 max-w-sm">
-                          <div className="font-bold text-slate-100 line-clamp-1 group-hover:text-cyan-300 transition-colors">
+                        <td className="py-2.5 px-2.5 xl:px-3 align-top max-w-[210px] xl:max-w-[300px]">
+                          <div className="font-bold text-slate-100 line-clamp-2 group-hover:text-cyan-300 transition-colors" title={order.jobName || order.productType}>
                             {order.jobName || order.productType}
                           </div>
                           {order.paper && order.paper !== 'Papel Estándar' && order.paper !== 'Material Estándar' && (
-                            <div className="text-[11px] text-slate-400 flex items-center space-x-2 mt-0.5">
-                              <span className="truncate max-w-[220px]" title={`Material: ${order.paper}`}>
+                            <div className="text-[11px] text-slate-400 flex items-center mt-0.5">
+                              <span className="truncate" title={`Material: ${order.paper}`}>
                                 <span className="text-slate-500">Material:</span> {order.paper}
                               </span>
                             </div>
@@ -934,16 +1291,16 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                         </td>
 
                         {/* 7. Saldo */}
-                        <td className="py-3.5 px-3 whitespace-nowrap text-right">
-                          <span className="font-mono font-bold text-cyan-300 text-xs">
+                        <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap text-right align-top">
+                          <span className="font-mono tabular-nums font-bold text-cyan-300 text-xs">
                             {formatQuantity(order.quantity)}
                           </span>
                         </td>
 
                         {/* Precio Total (Solo para canViewPrices, ej. Gerente) */}
                         {perms.canViewPrices && (
-                          <td className="py-3.5 px-3 whitespace-nowrap text-right">
-                            <div className="font-mono font-bold text-emerald-400 text-xs">
+                          <td className="py-2.5 px-2 xl:px-3 whitespace-nowrap text-right align-top">
+                            <div className="font-mono tabular-nums font-bold text-emerald-400 text-xs">
                               {order.currency === 'S/' ? '$' : (order.currency || '$')}{' '}
                               {(order.totalPrice || (order.unitPrice ? order.unitPrice * order.quantity : 0)).toLocaleString(undefined, {
                                 minimumFractionDigits: 2,
@@ -954,7 +1311,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                         )}
 
                         {/* 7. Etapa Actual (Espacio Reducido y Limpio) */}
-                        <td className="py-3.5 px-3 w-44 max-w-[185px]">
+                        <td className="py-2.5 px-2.5 xl:px-3 w-40 xl:w-44 align-top">
                           <div className="flex items-center justify-between mb-1 gap-1">
                             <span
                               className="text-xs font-bold text-white truncate max-w-[105px]"
@@ -1010,20 +1367,22 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                                 <span className="truncate">Actualizar</span>
                               </button>
                             )}
-                            {isInFinishing && (perms.canUpdateStages || perms.canEditOrders) && onMarkDelivered && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onMarkDelivered(order.id);
-                                }}
-                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold flex items-center space-x-1 transition-colors shadow-sm"
-                                title="Marcar OP como Entregada y eliminarla de la lista"
-                              >
-                                <PackageCheck className="w-2.5 h-2.5 shrink-0" />
-                                <span>Entregado</span>
-                              </button>
-                            )}
+                            {(isInFinishing || order.status === 'finalizada' || perms.canEditOrders) &&
+                              (perms.canUpdateStages || perms.canEditOrders) &&
+                              onMarkDelivered && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onMarkDelivered(order.id);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold flex items-center space-x-1 transition-colors shadow-sm"
+                                  title="Marcar como Entregada y eliminar de Lista de Órdenes y Total"
+                                >
+                                  <PackageCheck className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Entregado</span>
+                                </button>
+                              )}
                           </div>
                         </td>
                       </tr>
@@ -1150,11 +1509,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                                   )}
                                   {perms.canDeleteOrders && (
                                     <button
-                                      onClick={() => {
-                                        if (confirm(`¿Eliminar la orden ${order.id} (${order.jobName})?`)) {
-                                          onDeleteOrder(order.id);
-                                        }
-                                      }}
+                                      onClick={() => setOrderToDeleteConfirm(order)}
                                       className="px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 text-xs font-semibold flex items-center space-x-1.5 transition-colors"
                                       title="Eliminar OP"
                                     >
@@ -1171,17 +1526,19 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                                       <ArrowRight className="w-3.5 h-3.5" />
                                     </button>
                                   )}
-                                  {isInFinishing && (perms.canUpdateStages || perms.canEditOrders) && onMarkDelivered && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onMarkDelivered(order.id)}
-                                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center space-x-1.5 transition-colors shadow-sm"
-                                      title="Marcar OP como Entregada y eliminarla de la lista"
-                                    >
-                                      <PackageCheck className="w-3.5 h-3.5" />
-                                      <span>Entregado</span>
-                                    </button>
-                                  )}
+                                  {(isInFinishing || order.status === 'finalizada' || perms.canEditOrders) &&
+                                    (perms.canUpdateStages || perms.canEditOrders) &&
+                                    onMarkDelivered && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onMarkDelivered(order.id)}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center space-x-1.5 transition-colors shadow-sm"
+                                        title="Marcar como Entregada y eliminar de Lista de Órdenes y Total"
+                                      >
+                                        <PackageCheck className="w-3.5 h-3.5" />
+                                        <span>Entregado</span>
+                                      </button>
+                                    )}
                                   <button
                                     onClick={() => onOpenTravelerModal(order)}
                                     className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center space-x-1.5 transition-colors"
@@ -1201,8 +1558,28 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={Boolean(orderToDeleteConfirm)}
+        title="Eliminar orden de producción"
+        message={
+          orderToDeleteConfirm
+            ? `¿Eliminar la orden ${orderToDeleteConfirm.id} (${orderToDeleteConfirm.jobName})? Esta acción se reflejará en todos los equipos conectados.`
+            : ''
+        }
+        confirmLabel="Eliminar Orden"
+        variant="danger"
+        onConfirm={() => {
+          if (orderToDeleteConfirm) {
+            onDeleteOrder(orderToDeleteConfirm.id);
+          }
+          setOrderToDeleteConfirm(null);
+        }}
+        onCancel={() => setOrderToDeleteConfirm(null)}
+      />
     </div>
   );
 };

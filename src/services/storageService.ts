@@ -2,7 +2,9 @@ import { ProductionOrder, UserAccount, UserPermissions, ActivityLogEntry, Proces
 import { INITIAL_ORDERS, INITIAL_USERS, PRINTING_STAGES } from '../data/initialData';
 import { calculateAutoPriority, stripRawJsDateStrings } from '../utils/priorityUtils';
 import { getDefaultPermissionsForUser } from '../utils/permissions';
-import { ParsedPriceItem } from './excelService';
+import { ParsedPriceItem, isOrderModified, normalizeMatchText } from './excelService';
+import { cloudSyncService } from './cloudSyncService';
+import { formatDateSafe, safeTimeMs } from '../utils/dateUtils';
 
 const ORDERS_KEY = 'graficontrol_orders_v2';
 const OLD_ORDERS_KEY = 'graficontrol_orders_v1';
@@ -72,34 +74,26 @@ class StorageService {
     this.notifyListeners(orders, lastEvent);
   }
 
+  private appendHistory(existing: ActivityLogEntry[] | undefined, entry: ActivityLogEntry): ActivityLogEntry[] {
+    return [entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 30);
+  }
+
   // --- Orders ---
   public getOrders(): ProductionOrder[] {
     if (typeof window === 'undefined') return INITIAL_ORDERS;
     try {
-      let data = localStorage.getItem(ORDERS_KEY);
+      const data = localStorage.getItem(ORDERS_KEY);
       if (!data) {
-        // Check if there are orders in old key to migrate
+        // Check if there are orders in old key to migrate cleanly
         const oldData = localStorage.getItem(OLD_ORDERS_KEY);
         if (oldData) {
           try {
             const oldParsed = JSON.parse(oldData) as ProductionOrder[];
             const converted = oldParsed.map((o) => {
-              const matchInitial = INITIAL_ORDERS.find((init) => init.id === o.id);
-              if (matchInitial) {
-                return {
-                  ...o,
-                  unitPrice: matchInitial.unitPrice,
-                  totalPrice: matchInitial.totalPrice,
-                  currency: '$'
-                };
-              }
-              const uPrice = o.unitPrice !== undefined ? Math.round((o.unitPrice / 3.8) * 1000) / 1000 : 0.25;
-              const tPrice = o.totalPrice !== undefined ? Math.round((o.totalPrice / 3.8) * 100) / 100 : Math.round(o.quantity * uPrice * 100) / 100;
+              const stageRes = this.normalizeOrderStages(o).order;
               return {
-                ...o,
-                unitPrice: uPrice,
-                totalPrice: tPrice,
-                currency: '$'
+                ...stageRes,
+                currency: stageRes.currency || '$'
               };
             });
             this.saveOrdersToStorage(converted);
@@ -113,76 +107,23 @@ class StorageService {
       let needsSave = false;
 
       const migrated = parsed.map((order) => {
-        const stageMap = new Map(order.stages.map((s) => [s.id, s]));
-        const hasAllStages = PRINTING_STAGES.every((def) => stageMap.has(def.id));
-        if (hasAllStages && order.stages.length === PRINTING_STAGES.length && order.stages[0].id === 'printing') {
-          return order;
-        }
-        needsSave = true;
-
-        const newStages = PRINTING_STAGES.map((def) => {
-          let existing = stageMap.get(def.id);
-          if (!existing) {
-            // Check legacy stage aliases
-            if (def.id === 'uv_sectorizado') {
-              existing = stageMap.get('serigraphy' as any);
-            } else if (def.id === 'corte') {
-              existing = stageMap.get('die_cut' as any);
-            } else if (def.id === 'troquelado') {
-              const oldDieCut = stageMap.get('die_cut' as any);
-              if (oldDieCut) {
-                existing = { ...oldDieCut, machine: def.defaultMachines[0] };
-              }
-            }
-          }
-          if (existing) {
-            return { ...existing, id: def.id, name: def.name };
-          }
-          return {
-            id: def.id,
-            name: def.name,
-            status: 'pending' as const,
-            machine: def.defaultMachines[0],
-            required: false
-          };
-        });
-
-        let currentStageId = order.currentStageId;
-        if (currentStageId === ('pre_press' as any) || currentStageId === ('ctp' as any)) {
-          currentStageId = 'printing';
-        } else if (currentStageId === ('finishing' as any)) {
-          currentStageId = 'laminating';
-        } else if (currentStageId === ('serigraphy' as any)) {
-          currentStageId = 'uv_sectorizado';
-        } else if (currentStageId === ('die_cut' as any)) {
-          currentStageId = 'corte';
-        }
-
-        return {
-          ...order,
-          stages: newStages,
-          currentStageId
-        };
+        const res = this.normalizeOrderStages(order);
+        if (res.changed) needsSave = true;
+        return res.order;
       });
 
-      // Automatic priority, currency in USD and itemCode synchronization
-      const withAutoPriorities = migrated.map((order) => {
+      const sanitizedOrders = migrated.map((order) => {
         let updated = order;
-        let itemCode = order.itemCode;
-        const matchInitialForSync = INITIAL_ORDERS.find((init) => init.id === order.id);
-        if (!itemCode && matchInitialForSync?.itemCode) {
-          itemCode = matchInitialForSync.itemCode;
-          updated = { ...updated, itemCode };
-          needsSave = true;
-        }
-        if (!updated.purchaseOrder && matchInitialForSync?.purchaseOrder) {
-          updated = { ...updated, purchaseOrder: matchInitialForSync.purchaseOrder };
-          needsSave = true;
-        }
-
-        // Price, Currency and Millares synchronization
         const matchInitial = INITIAL_ORDERS.find((init) => init.id === order.id);
-        if (matchInitial && order.quantity >= 1000 && matchInitial.quantity < 1000) {
+        if (!updated.itemCode && matchInitial?.itemCode) {
+          updated = { ...updated, itemCode: matchInitial.itemCode };
+          needsSave = true;
+        }
+        if (!updated.purchaseOrder && matchInitial?.purchaseOrder) {
+          updated = { ...updated, purchaseOrder: matchInitial.purchaseOrder };
+          needsSave = true;
+        }
+        if (matchInitial && updated.quantity >= 1000 && matchInitial.quantity < 1000) {
           updated = {
             ...updated,
             quantity: matchInitial.quantity,
@@ -190,45 +131,9 @@ class StorageService {
           };
           needsSave = true;
         }
-
-        if (matchInitial && (order.currency === 'S/' || order.currency === undefined)) {
-          updated = {
-            ...updated,
-            unitPrice: matchInitial.unitPrice,
-            totalPrice: matchInitial.totalPrice,
-            currency: '$'
-          };
+        if (!updated.currency && (updated.unitPrice !== undefined || updated.totalPrice !== undefined)) {
+          updated = { ...updated, currency: '$' };
           needsSave = true;
-        } else if (order.currency === 'S/') {
-          const unitPrice = order.unitPrice !== undefined ? Math.round((order.unitPrice / 3.8) * 1000) / 1000 : 0.25;
-          const totalPrice = order.totalPrice !== undefined ? Math.round((order.totalPrice / 3.8) * 100) / 100 : Math.round(order.quantity * unitPrice * 100) / 100;
-          updated = {
-            ...updated,
-            unitPrice,
-            totalPrice,
-            currency: '$'
-          };
-          needsSave = true;
-        } else if (order.totalPrice === undefined || order.unitPrice === undefined || !order.currency) {
-          if (matchInitial?.totalPrice !== undefined) {
-            updated = {
-              ...updated,
-              unitPrice: matchInitial.unitPrice,
-              totalPrice: matchInitial.totalPrice,
-              currency: matchInitial.currency || '$'
-            };
-            needsSave = true;
-          } else {
-            const unitPrice = 0.25;
-            const totalPrice = Math.round(order.quantity * unitPrice * 100) / 100;
-            updated = {
-              ...updated,
-              unitPrice,
-              totalPrice,
-              currency: '$'
-            };
-            needsSave = true;
-          }
         }
 
         const cleaned = this.sanitizeOrderDateStrings(updated);
@@ -236,22 +141,13 @@ class StorageService {
           needsSave = true;
           updated = cleaned.order;
         }
-
-        const mode = updated.priorityMode || 'auto';
-        if (mode === 'auto') {
-          const autoP = calculateAutoPriority(updated.deliveryDate);
-          if (autoP !== updated.priority) {
-            needsSave = true;
-            updated = { ...updated, priority: autoP, priorityMode: 'auto' as const };
-          }
-        }
         return updated;
       });
 
       if (needsSave) {
-        this.saveOrdersToStorage(withAutoPriorities);
+        this.saveOrdersToStorage(sanitizedOrders);
       }
-      return withAutoPriorities;
+      return sanitizedOrders;
     } catch {
       return INITIAL_ORDERS;
     }
@@ -259,8 +155,135 @@ class StorageService {
 
   private saveOrdersToStorage(orders: ProductionOrder[]) {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+      try {
+        localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
+      } catch (e) {
+        console.warn('No se pudo guardar las órdenes en localStorage:', e);
+      }
     }
+  }
+
+  private normalizeOrderStages(order: ProductionOrder): { order: ProductionOrder; changed: boolean } {
+    const rawStages = Array.isArray(order.stages) ? order.stages : [];
+    const stageMap = new Map(rawStages.map((s) => [s.id, s]));
+    const hasAllStages = PRINTING_STAGES.every((def) => stageMap.has(def.id));
+
+    let currentStageId = order.currentStageId;
+    if (currentStageId === ('pre_press' as any) || currentStageId === ('ctp' as any)) {
+      currentStageId = 'printing';
+    } else if (currentStageId === ('finishing' as any) || currentStageId === ('binding' as any)) {
+      currentStageId = 'laminating';
+    } else if (currentStageId === ('serigraphy' as any)) {
+      currentStageId = 'uv_sectorizado';
+    } else if (currentStageId === ('perforation' as any)) {
+      currentStageId = 'repujado';
+    } else if (currentStageId === ('die_cut' as any)) {
+      currentStageId = 'corte';
+    }
+
+    if (
+      hasAllStages &&
+      rawStages.length === PRINTING_STAGES.length &&
+      rawStages[0].id === 'printing' &&
+      currentStageId === order.currentStageId
+    ) {
+      return { order, changed: false };
+    }
+
+    const newStages = PRINTING_STAGES.map((def) => {
+      let existing = stageMap.get(def.id);
+      if (!existing) {
+        if (def.id === 'uv_sectorizado') {
+          const oldSeri = stageMap.get('serigraphy' as any);
+          if (oldSeri) {
+            const migratedMachine =
+              oldSeri.machine === 'Serigrafia 1'
+                ? 'Serigrafia UV 1'
+                : oldSeri.machine === 'Serigrafia 2'
+                ? 'Serigrafia UV 2'
+                : oldSeri.machine || def.defaultMachines[0];
+            existing = { ...oldSeri, machine: migratedMachine };
+          }
+        } else if (def.id === 'repujado') {
+          const oldPerf = stageMap.get('perforation' as any);
+          if (oldPerf) {
+            const migratedMachine =
+              !oldPerf.machine || oldPerf.machine === 'Perforadora Automática'
+                ? def.defaultMachines[0]
+                : oldPerf.machine;
+            existing = { ...oldPerf, machine: migratedMachine };
+          }
+        } else if (def.id === 'corte') {
+          existing = stageMap.get('die_cut' as any);
+        } else if (def.id === 'troquelado') {
+          const oldDieCut = stageMap.get('die_cut' as any);
+          if (oldDieCut) {
+            existing = { ...oldDieCut, machine: def.defaultMachines[0] };
+          }
+        }
+      }
+      if (existing) {
+        return { ...existing, id: def.id, name: def.name };
+      }
+      return {
+        id: def.id,
+        name: def.name,
+        status: 'pending' as const,
+        machine: def.defaultMachines[0],
+        required: def.id === 'printing'
+      };
+    });
+
+    return {
+      order: {
+        ...order,
+        stages: newStages,
+        currentStageId: currentStageId || 'printing'
+      },
+      changed: true
+    };
+  }
+
+  public applyRemoteOrders(orders: ProductionOrder[], lastEvent?: ActivityLogEntry) {
+    const localOrders = this.getOrders();
+    const localMap = new Map(localOrders.map((o) => [o.id, o]));
+    const normalized = orders.map((o) => {
+      const stageNorm = this.normalizeOrderStages(o).order;
+      const cleanedRemote = this.sanitizeOrderDateStrings(stageNorm).order;
+      const hasPendingOrFailed =
+        cloudSyncService.isOrderWritePending(cleanedRemote.id) ||
+        cloudSyncService.hasFailedOrderSync(cleanedRemote.id);
+      if (hasPendingOrFailed) {
+        const localMatch = localMap.get(cleanedRemote.id);
+        const pendingUpdatedAt = cloudSyncService.getPendingOrderUpdatedAt(cleanedRemote.id);
+        if (localMatch && (!pendingUpdatedAt || cleanedRemote.updatedAt !== pendingUpdatedAt)) {
+          return localMatch;
+        }
+      }
+      return cleanedRemote;
+    });
+    const remoteIds = new Set(normalized.map((o) => o.id));
+    for (const localOrder of localOrders) {
+      if (
+        !remoteIds.has(localOrder.id) &&
+        (cloudSyncService.isOrderWritePending(localOrder.id) ||
+          cloudSyncService.hasFailedOrderSync(localOrder.id))
+      ) {
+        normalized.unshift(localOrder);
+      }
+    }
+    this.saveOrdersToStorage(normalized);
+    this.notifyListeners(normalized, lastEvent);
+  }
+
+  public applyRemoteUsers(users: UserAccount[]) {
+    if (users.length === 0) return;
+    this.saveUsersToStorage(users);
+  }
+
+  public applyRemoteMachines(machines: MachineConfig[]) {
+    if (machines.length === 0) return;
+    this.saveMachinesToStorage(machines);
   }
 
   public saveOrder(order: ProductionOrder, user: UserAccount): ProductionOrder {
@@ -288,7 +311,7 @@ class StorageService {
       priority: finalPriority,
       priorityMode,
       updatedAt: now,
-      history: [logEntry, ...(sanitized.history || [])]
+      history: this.appendHistory(sanitized.history, logEntry)
     };
 
     let newOrders: ProductionOrder[];
@@ -301,6 +324,7 @@ class StorageService {
 
     this.saveOrdersToStorage(newOrders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -328,7 +352,7 @@ class StorageService {
       action: newMode === 'auto'
         ? `Modificación Automática: Prioridad calculada a [${finalPriority.toUpperCase()}] en ${orderId}`
         : `Cambió prioridad manual a [${finalPriority.toUpperCase()}] en ${orderId}`,
-      details: `Fecha de entrega: ${new Date(currentOrder.deliveryDate).toLocaleDateString()}`
+      details: `Fecha de entrega: ${formatDateSafe(currentOrder.deliveryDate)}`
     };
 
     const updatedOrder: ProductionOrder = {
@@ -336,12 +360,13 @@ class StorageService {
       priority: finalPriority,
       priorityMode: newMode,
       updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
+      history: this.appendHistory(currentOrder.history, logEntry)
     };
 
     orders[index] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -366,12 +391,13 @@ class StorageService {
       ...currentOrder,
       sheetsInRun,
       updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
+      history: this.appendHistory(currentOrder.history, logEntry)
     };
 
     orders[index] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -385,8 +411,12 @@ class StorageService {
     let updatedCount = 0;
     const changes: { id: string; oldPriority: OrderPriority; newPriority: OrderPriority }[] = [];
 
+    const changedOrders: ProductionOrder[] = [];
     const newOrders = orders.map((order) => {
-      // Recalculate priority based on delivery date
+      if (order.status === 'entregada' || order.priorityMode === 'manual') {
+        return order;
+      }
+      // Recalculate priority based on delivery date for auto-priority orders
       const calculated = calculateAutoPriority(order.deliveryDate);
       if (order.priority !== calculated) {
         updatedCount++;
@@ -402,13 +432,15 @@ class StorageService {
           userRole: user.role,
           action: `Modificación Automática: Prioridad actualizada de ${order.priority.toUpperCase()} a ${calculated.toUpperCase()}`
         };
-        return {
+        const nextOrder: ProductionOrder = {
           ...order,
           priority: calculated,
           priorityMode: 'auto' as const,
           updatedAt: now,
-          history: [logEntry, ...(order.history || [])]
+          history: this.appendHistory(order.history, logEntry)
         };
+        changedOrders.push(nextOrder);
+        return nextOrder;
       }
       return {
         ...order,
@@ -426,6 +458,7 @@ class StorageService {
         action: `Recalculó automáticamente prioridades: ${updatedCount} órdenes actualizadas`
       };
       this.broadcast(summaryLog);
+      void cloudSyncService.upsertOrdersBatch(changedOrders).catch(() => {});
     }
 
     return {
@@ -445,6 +478,8 @@ class StorageService {
       scrapQuantity?: number;
       producedQuantity?: number;
       customFinishingDetail?: string;
+      ensureRequired?: boolean;
+      sheetsInRun?: number;
     },
     user: UserAccount
   ): ProductionOrder | null {
@@ -461,10 +496,16 @@ class StorageService {
     const currentStage = order.stages[stageIndex];
     const isStarting = updates.status === 'in_progress' && currentStage.status !== 'in_progress';
     const isFinishing = updates.status === 'completed' && currentStage.status !== 'completed';
+    const shouldMarkRequired =
+      stageId !== 'printing' &&
+      (updates.ensureRequired === true ||
+        updates.status === 'in_progress' ||
+        updates.status === 'completed');
 
     const updatedStage = {
       ...currentStage,
       status: updates.status,
+      required: shouldMarkRequired ? true : currentStage.required,
       machine: updates.machine !== undefined ? updates.machine : currentStage.machine,
       notes: updates.notes !== undefined ? updates.notes : currentStage.notes,
       customFinishingDetail: updates.customFinishingDetail !== undefined ? updates.customFinishingDetail : currentStage.customFinishingDetail,
@@ -473,7 +514,7 @@ class StorageService {
       operatorName: user.fullName,
       operatorId: user.id,
       startedAt: isStarting ? now : (currentStage.startedAt || now),
-      completedAt: isFinishing ? now : currentStage.completedAt,
+      completedAt: updates.status === 'completed' ? (isFinishing ? now : currentStage.completedAt || now) : undefined,
       timerStartedAt: (updates as any).timerStartedAt !== undefined ? (updates as any).timerStartedAt : currentStage.timerStartedAt,
       timerElapsedSeconds: (updates as any).timerElapsedSeconds !== undefined ? (updates as any).timerElapsedSeconds : currentStage.timerElapsedSeconds,
       timerIsRunning: (updates as any).timerIsRunning !== undefined ? (updates as any).timerIsRunning : currentStage.timerIsRunning
@@ -485,14 +526,17 @@ class StorageService {
     // Recalculate total scrap (merma)
     const mermaTotal = updatedStages.reduce((acc, s) => acc + (s.scrapQuantity || 0), 0);
 
-    // Calculate overall order status and active stage (skipping non-required finishing stages)
-    let nextStageId = stageId;
+    // Calculate overall order status and active stage cleanly without prematurely finalizing before dispatch
+    let nextStageId = order.currentStageId || stageId;
     let overallStatus: OrderOverallStatus = order.status;
 
-    if (isFinishing) {
+    if (updates.status === 'completed') {
       if (stageId === 'dispatch') {
         // Requirement: "Cuando se marque despacho colocarlo como oc completada"
-        overallStatus = 'finalizada';
+        nextStageId = 'dispatch';
+        if (order.status !== 'entregada') {
+          overallStatus = 'finalizada';
+        }
       } else if (stageId === 'printing') {
         // La OP terminó en Impresión -> pasa inmediatamente a la Estación de Acabados
         const nextFinishingPending = updatedStages.find(
@@ -505,31 +549,71 @@ class StorageService {
           const firstFinishingStage = updatedStages.find((s) => s.id !== 'printing');
           nextStageId = firstFinishingStage ? firstFinishingStage.id : 'laminating';
         }
-        overallStatus = 'en_proceso';
+        if (order.status !== 'entregada') {
+          overallStatus = 'en_proceso';
+        }
       } else {
-        // Find the next finishing stage that is NOT completed and IS required for this job
-        const nextPendingIndex = updatedStages.findIndex(
-          (s, idx) => idx > stageIndex && s.status !== 'completed' && s.required !== false
+        // Finishing step (non-dispatch) completed: keep order active in Acabados until dispatch completes
+        const nextRequiredAfter = updatedStages.find(
+          (s, idx) => idx > stageIndex && s.id !== 'printing' && s.status !== 'completed' && s.required !== false
         );
-        if (nextPendingIndex !== -1) {
-          nextStageId = updatedStages[nextPendingIndex].id;
-        } else {
-          // Check if any required stage is not completed
-          const hasUnfinishedRequired = updatedStages.some(
-            (s) => s.id !== 'printing' && s.status !== 'completed' && s.required !== false
-          );
-          if (!hasUnfinishedRequired) {
+        const anyRequiredPending = updatedStages.find(
+          (s) => s.id !== 'printing' && s.status !== 'completed' && s.required !== false
+        );
+        const dispatchStage = updatedStages.find((s) => s.id === 'dispatch');
+        const isDispatchDone = dispatchStage?.status === 'completed';
+
+        if (nextRequiredAfter) {
+          nextStageId = nextRequiredAfter.id;
+          if (order.status !== 'entregada') {
+            overallStatus = 'en_proceso';
+          }
+        } else if (anyRequiredPending) {
+          nextStageId = anyRequiredPending.id;
+          if (order.status !== 'entregada') {
+            overallStatus = 'en_proceso';
+          }
+        } else if (isDispatchDone) {
+          nextStageId = 'dispatch';
+          if (order.status !== 'entregada') {
             overallStatus = 'finalizada';
+          }
+        } else {
+          nextStageId = 'dispatch';
+          if (order.status !== 'entregada') {
+            overallStatus = 'en_proceso';
           }
         }
       }
     } else if (updates.status === 'blocked') {
-      overallStatus = 'pausada';
-    } else if (updates.status !== 'completed' && order.status === 'finalizada') {
-      // Si se desmarca despacho u otra etapa en una orden finalizada, vuelve a en_proceso
-      overallStatus = 'en_proceso';
       nextStageId = stageId;
+      if (order.status !== 'entregada') {
+        overallStatus = 'pausada';
+      }
+    } else if (updates.status === 'in_progress') {
+      nextStageId = stageId;
+      if (order.status !== 'entregada') {
+        overallStatus = 'en_proceso';
+      }
+    } else if (updates.status === 'pending') {
+      if (order.status === 'finalizada' || order.status === 'pausada') {
+        const printingDone = updatedStages.find((s) => s.id === 'printing')?.status === 'completed';
+        const hasAnyInProgress = updatedStages.some((s) => s.status === 'in_progress');
+        overallStatus = printingDone || hasAnyInProgress ? 'en_proceso' : 'en_espera';
+      }
+      if (stageId === 'printing' && currentStage.status === 'completed') {
+        nextStageId = 'printing';
+        const hasOtherActive = updatedStages.some((s) => s.id !== 'printing' && s.status === 'in_progress');
+        if (order.status !== 'entregada') {
+          overallStatus = hasOtherActive ? 'en_proceso' : 'en_espera';
+        }
+      } else if (order.status === 'finalizada' || stageId === order.currentStageId) {
+        nextStageId = stageId;
+      }
     }
+
+    const nextSheetsInRun =
+      updates.sheetsInRun !== undefined ? Math.max(0, updates.sheetsInRun) : order.sheetsInRun;
 
     const stageDef = PRINTING_STAGES.find((s) => s.id === stageId);
     const stageName = stageDef?.name || stageId;
@@ -545,6 +629,9 @@ class StorageService {
 
     const logDetails = [
       updates.machine ? `Máquina: ${updates.machine}` : null,
+      updates.sheetsInRun !== undefined && updates.sheetsInRun !== order.sheetsInRun
+        ? `Pliegos en tiraje: ${nextSheetsInRun}`
+        : null,
       updates.scrapQuantity ? `Merma: ${updates.scrapQuantity} pliegos/uds` : null,
       updates.notes ? `Nota: "${updates.notes}"` : null
     ]
@@ -563,17 +650,19 @@ class StorageService {
 
     const updatedOrder: ProductionOrder = {
       ...order,
+      sheetsInRun: nextSheetsInRun,
       stages: updatedStages,
       currentStageId: nextStageId,
       status: overallStatus,
       mermaTotal,
       updatedAt: now,
-      history: [logEntry, ...(order.history || [])]
+      history: this.appendHistory(order.history, logEntry)
     };
 
     orders[orderIndex] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -607,8 +696,6 @@ class StorageService {
         };
       }
 
-      // Requirement: "Los procesos que aparezcan en cada op solo el acabados, y sea para marcar manualmente"
-      // Requirement: "Cuando se marque despacho colocarlo como oc completada"
       // Para procesos de acabados en planta, se permite el marcado manual directo
       return { canCheck: true };
     }
@@ -619,7 +706,8 @@ class StorageService {
   public toggleStageCheck(
     orderId: string,
     stageId: ProcessStageId,
-    user: UserAccount
+    user: UserAccount,
+    options?: { ensureRequired?: boolean }
   ): { success: boolean; message: string; order?: ProductionOrder } {
     const orders = this.getOrders();
     const orderIndex = orders.findIndex((o) => o.id === orderId);
@@ -638,20 +726,32 @@ class StorageService {
     const stageName = stageDef?.name || stageId;
 
     if (currentStage.status !== 'completed') {
-      // Must check preceding required stages
-      const validation = this.validateStageCheckEligibility(order, stageId);
-      if (!validation.canCheck) {
-        return {
-          success: false,
-          message: validation.reason || 'No se puede marcar esta etapa aún según el orden de proceso.'
-        };
+      if (options?.ensureRequired && stageId !== 'printing' && currentStage.required === false) {
+        const printingStage = order.stages.find((s) => s.id === 'printing');
+        if (printingStage && printingStage.status !== 'completed') {
+          return {
+            success: false,
+            message: `La etapa de Impresión en prensa debe completarse antes de iniciar ${stageName}.`
+          };
+        }
+      } else {
+        const validation = this.validateStageCheckEligibility(order, stageId);
+        if (!validation.canCheck) {
+          return {
+            success: false,
+            message: validation.reason || 'No se puede marcar esta etapa aún según el orden de proceso.'
+          };
+        }
       }
 
-      // Preceding stages are completed -> mark as completed!
+      // Preceding stages are completed -> mark as completed in a single atomic write
       const updatedOrder = this.updateStage(
         orderId,
         stageId,
-        { status: 'completed' },
+        {
+          status: 'completed',
+          ensureRequired: Boolean(options?.ensureRequired)
+        },
         user
       );
 
@@ -664,7 +764,7 @@ class StorageService {
         order: updatedOrder || undefined
       };
     } else {
-      // Unchecking stage -> mark back to in_progress or pending
+      // Unchecking stage -> mark back to pending
       const updatedOrder = this.updateStage(
         orderId,
         stageId,
@@ -681,6 +781,113 @@ class StorageService {
         order: updatedOrder || undefined
       };
     }
+  }
+
+  public markAllFinishingCompleted(
+    orderId: string,
+    user: UserAccount
+  ): ProductionOrder | null {
+    const orders = this.getOrders();
+    const orderIndex = orders.findIndex((o) => o.id === orderId);
+    if (orderIndex === -1) return null;
+
+    const currentOrder = orders[orderIndex];
+    const now = new Date().toISOString();
+
+    const updatedStages = currentOrder.stages.map((st) => {
+      if (st.id === 'printing') return st;
+      return {
+        ...st,
+        required: true,
+        status: 'completed' as const,
+        operatorName: user.fullName,
+        operatorId: user.id,
+        startedAt: st.startedAt || now,
+        completedAt: st.completedAt || now
+      };
+    });
+
+    const logEntry: ActivityLogEntry = {
+      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      timestamp: now,
+      userName: user.fullName,
+      userRole: user.role,
+      action: `Marcó todos los acabados y Despacho como completados en ${orderId}`,
+      stageId: 'dispatch'
+    };
+
+    const updatedOrder: ProductionOrder = {
+      ...currentOrder,
+      stages: updatedStages,
+      currentStageId: 'dispatch',
+      status: currentOrder.status === 'entregada' ? 'entregada' : 'finalizada',
+      updatedAt: now,
+      history: this.appendHistory(currentOrder.history, logEntry)
+    };
+
+    const nextOrders = [...orders];
+    nextOrders[orderIndex] = updatedOrder;
+    this.saveOrdersToStorage(nextOrders);
+    this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
+    return updatedOrder;
+  }
+
+  public unmarkAllFinishing(
+    orderId: string,
+    user: UserAccount
+  ): ProductionOrder | null {
+    const orders = this.getOrders();
+    const orderIndex = orders.findIndex((o) => o.id === orderId);
+    if (orderIndex === -1) return null;
+
+    const currentOrder = orders[orderIndex];
+    const now = new Date().toISOString();
+
+    const updatedStages = currentOrder.stages.map((st) => {
+      if (st.id === 'printing') return st;
+      const { completedAt: _removed, ...rest } = st;
+      return {
+        ...rest,
+        status: 'pending' as const
+      };
+    });
+
+    const printingStage = updatedStages.find((s) => s.id === 'printing');
+    const isPrintingDone = printingStage?.status === 'completed';
+    const nextStageId: ProcessStageId = isPrintingDone ? 'laminating' : 'printing';
+    const nextStatus: OrderOverallStatus =
+      currentOrder.status === 'entregada'
+        ? 'entregada'
+        : isPrintingDone || printingStage?.status === 'in_progress'
+        ? 'en_proceso'
+        : printingStage?.status === 'blocked'
+        ? 'pausada'
+        : 'en_espera';
+
+    const logEntry: ActivityLogEntry = {
+      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      timestamp: now,
+      userName: user.fullName,
+      userRole: user.role,
+      action: `Desmarcó todos los acabados en ${orderId}`
+    };
+
+    const updatedOrder: ProductionOrder = {
+      ...currentOrder,
+      stages: updatedStages,
+      currentStageId: nextStageId,
+      status: nextStatus,
+      updatedAt: now,
+      history: this.appendHistory(currentOrder.history, logEntry)
+    };
+
+    const nextOrders = [...orders];
+    nextOrders[orderIndex] = updatedOrder;
+    this.saveOrdersToStorage(nextOrders);
+    this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
+    return updatedOrder;
   }
 
   public updateOrderFinishingProcesses(
@@ -759,13 +966,14 @@ class StorageService {
       finishingSpecs: { ...(order.finishingSpecs || {}), ...finishingSpecs },
       finishingDetails: activeDetails || order.finishingDetails,
       updatedAt: now,
-      history: [logEntry, ...(order.history || [])]
+      history: this.appendHistory(order.history, logEntry)
     };
 
     const newOrders = [...orders];
     newOrders[orderIndex] = updatedOrder;
     this.saveOrdersToStorage(newOrders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -787,6 +995,7 @@ class StorageService {
     };
 
     this.broadcast(logEntry);
+    void cloudSyncService.deleteOrder(orderId).catch(() => {});
     return true;
   }
 
@@ -817,12 +1026,13 @@ class StorageService {
       ...current,
       purchaseOrder: cleanOc || undefined,
       updatedAt: now,
-      history: [logEntry, ...(current.history || [])]
+      history: this.appendHistory(current.history, logEntry)
     };
 
     orders[index] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -834,46 +1044,24 @@ class StorageService {
     const updatedCurrentOrders = [...currentOrders];
     const existingIndexMap = new Map<string, number>();
     currentOrders.forEach((o, idx) => {
-      existingIndexMap.set(o.id.trim().toLowerCase(), idx);
+      existingIndexMap.set(normalizeMatchText(o.id), idx);
     });
     const processedNewKeys = new Set<string>();
     const now = new Date().toISOString();
 
     const addedOrders: ProductionOrder[] = [];
-    let ocUpdatedCount = 0;
     let skippedCount = 0;
 
     newOrders.forEach((o) => {
-      const normalizedId = o.id.trim().toLowerCase();
+      const normalizedId = normalizeMatchText(o.id);
       if (!normalizedId) {
         skippedCount++;
         return;
       }
 
+      // Al volver a subir un Excel, respetar las órdenes ya existentes/modificadas y no alterarlas
       if (existingIndexMap.has(normalizedId)) {
-        const existingIdx = existingIndexMap.get(normalizedId)!;
-        const existingOrder = updatedCurrentOrders[existingIdx];
-        const existingOc = existingOrder.purchaseOrder?.trim() || '';
-        const incomingOc = o.purchaseOrder?.trim() || '';
-
-        if (!existingOc && incomingOc) {
-          const ocLog: ActivityLogEntry = {
-            id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-            timestamp: now,
-            userName: user.fullName,
-            userRole: user.role,
-            action: `Agregó OC ${incomingOc} a orden existente ${existingOrder.id} desde Excel`
-          };
-          updatedCurrentOrders[existingIdx] = {
-            ...existingOrder,
-            purchaseOrder: incomingOc,
-            updatedAt: now,
-            history: [ocLog, ...(existingOrder.history || [])]
-          };
-          ocUpdatedCount++;
-        } else {
-          skippedCount++;
-        }
+        skippedCount++;
         return;
       }
 
@@ -894,17 +1082,17 @@ class StorageService {
       const enriched: ProductionOrder = {
         ...cleanedOrder,
         updatedAt: now,
-        history: [logEntry, ...(cleanedOrder.history || [])]
+        history: this.appendHistory(cleanedOrder.history, logEntry)
       };
       addedOrders.push(enriched);
     });
 
-    if (addedOrders.length === 0 && ocUpdatedCount === 0) {
+    if (addedOrders.length === 0) {
       return { addedCount: 0, ocUpdatedCount: 0, skippedCount };
     }
 
     const merged = [...addedOrders, ...updatedCurrentOrders].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => safeTimeMs(b.createdAt) - safeTimeMs(a.createdAt)
     );
 
     this.saveOrdersToStorage(merged);
@@ -912,9 +1100,6 @@ class StorageService {
     const summaryParts: string[] = [];
     if (addedOrders.length > 0) {
       summaryParts.push(`Agregó ${addedOrders.length} nuevas órdenes`);
-    }
-    if (ocUpdatedCount > 0) {
-      summaryParts.push(`completó OC en ${ocUpdatedCount} órdenes existentes`);
     }
     if (skippedCount > 0) {
       summaryParts.push(`${skippedCount} existentes conservadas sin cambios`);
@@ -929,49 +1114,62 @@ class StorageService {
     };
 
     this.broadcast(summaryLog);
-    return { addedCount: addedOrders.length, ocUpdatedCount, skippedCount };
+    void cloudSyncService.upsertOrdersBatch(addedOrders).catch(() => {});
+    return { addedCount: addedOrders.length, ocUpdatedCount: 0, skippedCount };
   }
 
-  public importPriceList(items: ParsedPriceItem[], user: UserAccount): { updatedCount: number; createdCount: number } {
+  public importPriceList(
+    items: ParsedPriceItem[],
+    user: UserAccount
+  ): { updatedCount: number; createdCount: number; skippedCount: number } {
     const orders = this.getOrders();
     const now = new Date().toISOString();
     let updatedCount = 0;
     let createdCount = 0;
+    let skippedCount = 0;
 
+    const touchedOrders: ProductionOrder[] = [];
     const ordersMap = new Map<string, ProductionOrder>(orders.map((o) => [o.id, o]));
+    const normToRealId = new Map<string, string>();
+    orders.forEach((o) => {
+      const k = normalizeMatchText(o.id);
+      if (k) normToRealId.set(k, o.id);
+    });
 
     items.forEach((item) => {
-      // Find match
+      if (item.skipExisting) {
+        skippedCount++;
+        return;
+      }
+
+      // Buscar coincidencia exacta contra TODAS las órdenes (incluyendo entregadas y modificadas)
       let matchedOrder: ProductionOrder | undefined;
-      if (item.id && ordersMap.has(item.id)) {
-        matchedOrder = ordersMap.get(item.id);
-      } else if (item.matchedExistingOrderId && ordersMap.has(item.matchedExistingOrderId)) {
+      if (item.matchedExistingOrderId && ordersMap.has(item.matchedExistingOrderId)) {
         matchedOrder = ordersMap.get(item.matchedExistingOrderId);
-      } else {
-        // Search by itemCode
-        const found = Array.from(ordersMap.values()).find(
-          (o) => o.itemCode && o.itemCode.toLowerCase() === item.itemCode.toLowerCase()
-        );
-        if (found) {
-          matchedOrder = found;
-        } else {
-          // Search by product name
-          const foundByName = Array.from(ordersMap.values()).find(
-            (o) => o.jobName.toLowerCase() === item.product.toLowerCase()
-          );
-          if (foundByName) matchedOrder = foundByName;
-        }
+      } else if (item.id) {
+        const realId = normToRealId.get(normalizeMatchText(item.id));
+        if (realId) matchedOrder = ordersMap.get(realId);
       }
 
       if (matchedOrder) {
-        // Update price, status, delivery date
+        // No modificar órdenes ya entregadas, modificadas o ya cargadas con total
+        if (
+          matchedOrder.status === 'entregada' ||
+          isOrderModified(matchedOrder) ||
+          (matchedOrder.totalPrice !== undefined && matchedOrder.totalPrice > 0)
+        ) {
+          skippedCount++;
+          return;
+        }
+
+        // Si la orden fue recién importada sin total y no ha sido modificada, solo completar el total sin alterar estado ni fechas
         const logEntry: ActivityLogEntry = {
           id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           timestamp: now,
           userName: user.fullName,
           userRole: user.role,
-          action: `Actualizó precio de ${matchedOrder.id} vía Excel`,
-          details: `Precio: ${item.currency || '$'} ${item.totalPrice.toFixed(2)} | Estado: ${item.status} | Entrega: ${new Date(item.deliveryDate).toLocaleDateString()}`
+          action: `Actualizó total de ${matchedOrder.id} vía Excel`,
+          details: `Total: ${item.currency || '$'} ${item.totalPrice.toFixed(2)}`
         };
 
         const updated: ProductionOrder = {
@@ -979,24 +1177,35 @@ class StorageService {
           totalPrice: item.totalPrice,
           unitPrice: item.unitPrice !== undefined ? item.unitPrice : matchedOrder.unitPrice,
           currency: item.currency || matchedOrder.currency || '$',
-          status: item.status || matchedOrder.status,
-          deliveryDate: item.deliveryDate || matchedOrder.deliveryDate,
-          itemCode: item.itemCode || matchedOrder.itemCode,
+          itemCode: matchedOrder.itemCode || item.itemCode,
           updatedAt: now,
-          history: [logEntry, ...(matchedOrder.history || [])]
+          history: this.appendHistory(matchedOrder.history, logEntry)
         };
 
         ordersMap.set(matchedOrder.id, updated);
+        touchedOrders.push(updated);
         updatedCount++;
       } else {
-        // Create new order
-        const newId = item.id || `OP-${new Date().getFullYear()}-${String(orders.length + createdCount + 201).padStart(4, '0')}`;
+        // Crear nueva orden respetando ID único (las repetidas del Excel ya traen sufijo -2, -3, etc.)
+        const baseId =
+          item.id?.trim() ||
+          `OP-${new Date().getFullYear()}-${String(orders.length + createdCount + 201).padStart(4, '0')}`;
+        let newId = baseId;
+        if (normToRealId.has(normalizeMatchText(newId))) {
+          let suffix = 2;
+          while (normToRealId.has(normalizeMatchText(`${baseId}-${suffix}`))) {
+            suffix++;
+          }
+          newId = `${baseId}-${suffix}`;
+        }
+        normToRealId.set(normalizeMatchText(newId), newId);
+
         const logEntry: ActivityLogEntry = {
           id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           timestamp: now,
           userName: user.fullName,
           userRole: user.role,
-          action: `Creó orden ${newId} desde Excel de Precios`,
+          action: `Creó orden ${newId} desde Excel de Total`,
           details: `${item.product} | ${item.currency || '$'} ${item.totalPrice.toFixed(2)}`
         };
 
@@ -1034,12 +1243,17 @@ class StorageService {
         };
 
         ordersMap.set(newId, newOrder);
+        touchedOrders.push(newOrder);
         createdCount++;
       }
     });
 
+    if (touchedOrders.length === 0) {
+      return { updatedCount: 0, createdCount: 0, skippedCount };
+    }
+
     const merged = Array.from(ordersMap.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => safeTimeMs(b.createdAt) - safeTimeMs(a.createdAt)
     );
 
     this.saveOrdersToStorage(merged);
@@ -1049,11 +1263,12 @@ class StorageService {
       timestamp: now,
       userName: user.fullName,
       userRole: user.role,
-      action: `Carga de Precios Excel: ${updatedCount} actualizadas, ${createdCount} creadas`
+      action: `Carga de Total Excel: ${createdCount} nuevas, ${updatedCount} completadas, ${skippedCount} conservadas sin cambios`
     };
 
     this.broadcast(summaryLog);
-    return { updatedCount, createdCount };
+    void cloudSyncService.upsertOrdersBatch(touchedOrders).catch(() => {});
+    return { updatedCount, createdCount, skippedCount };
   }
 
   public updateSingleOrderPrice(
@@ -1085,12 +1300,13 @@ class StorageService {
       unitPrice: unitPrice !== undefined ? unitPrice : (currentOrder.quantity > 0 ? Math.round((totalPrice / currentOrder.quantity) * 1000) / 1000 : currentOrder.unitPrice),
       currency: currency || currentOrder.currency || '$',
       updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
+      history: this.appendHistory(currentOrder.history, logEntry)
     };
 
     orders[index] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -1099,6 +1315,10 @@ class StorageService {
     status: OrderOverallStatus,
     user: UserAccount
   ): ProductionOrder | null {
+    if (status === 'entregada') {
+      return this.markOrderDelivered(orderId, user);
+    }
+
     const orders = this.getOrders();
     const index = orders.findIndex((o) => o.id === orderId);
     if (index === -1) return null;
@@ -1118,12 +1338,13 @@ class StorageService {
       ...currentOrder,
       status,
       updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
+      history: this.appendHistory(currentOrder.history, logEntry)
     };
 
     orders[index] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -1156,7 +1377,7 @@ class StorageService {
       timestamp: now,
       userName: user.fullName,
       userRole: user.role,
-      action: `Marcó la OP ${orderId} como ENTREGADA y la retiró de la lista`
+      action: `Marcó la OP ${orderId} como ENTREGADA y la retiró de Lista de Órdenes y Total`
     };
 
     const updatedOrder: ProductionOrder = {
@@ -1165,12 +1386,122 @@ class StorageService {
       currentStageId: 'dispatch',
       status: 'entregada',
       updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
+      history: this.appendHistory(currentOrder.history, logEntry)
     };
 
     orders[index] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
+    return updatedOrder;
+  }
+
+  private toggleExclusiveFinishingAction(
+    orderId: string,
+    user: UserAccount,
+    flagKey:
+      | 'readyForAudit'
+      | 'readyForDelivery'
+      | 'inRevision'
+      | 'inDieCut'
+      | 'inThreading'
+      | 'inMounting'
+      | 'inSpotUv'
+      | 'inLaminating'
+      | 'inFoils'
+      | 'inPerforation',
+    atKey:
+      | 'readyForAuditAt'
+      | 'readyForDeliveryAt'
+      | 'inRevisionAt'
+      | 'inDieCutAt'
+      | 'inThreadingAt'
+      | 'inMountingAt'
+      | 'inSpotUvAt'
+      | 'inLaminatingAt'
+      | 'inFoilsAt'
+      | 'inPerforationAt',
+    byKey:
+      | 'readyForAuditBy'
+      | 'readyForDeliveryBy'
+      | 'inRevisionBy'
+      | 'inDieCutBy'
+      | 'inThreadingBy'
+      | 'inMountingBy'
+      | 'inSpotUvBy'
+      | 'inLaminatingBy'
+      | 'inFoilsBy'
+      | 'inPerforationBy',
+    activateLabel: string,
+    deactivateLabel: string
+  ): ProductionOrder | null {
+    const orders = this.getOrders();
+    const index = orders.findIndex((o) => o.id === orderId);
+    if (index === -1) return null;
+
+    const currentOrder = orders[index];
+    const now = new Date().toISOString();
+    const nextState = !currentOrder[flagKey];
+
+    const logEntry: ActivityLogEntry = {
+      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      timestamp: now,
+      userName: user.fullName,
+      userRole: user.role,
+      action: nextState
+        ? `Marcó la OP ${orderId} como ${activateLabel}`
+        : `Retiró la marca ${deactivateLabel} en ${orderId}`
+    };
+
+    const clearedOtherFlags: Partial<ProductionOrder> = nextState
+      ? {
+          readyForAudit: undefined,
+          readyForAuditAt: undefined,
+          readyForAuditBy: undefined,
+          readyForDelivery: undefined,
+          readyForDeliveryAt: undefined,
+          readyForDeliveryBy: undefined,
+          inRevision: undefined,
+          inRevisionAt: undefined,
+          inRevisionBy: undefined,
+          inDieCut: undefined,
+          inDieCutAt: undefined,
+          inDieCutBy: undefined,
+          inThreading: undefined,
+          inThreadingAt: undefined,
+          inThreadingBy: undefined,
+          inMounting: undefined,
+          inMountingAt: undefined,
+          inMountingBy: undefined,
+          inSpotUv: undefined,
+          inSpotUvAt: undefined,
+          inSpotUvBy: undefined,
+          inLaminating: undefined,
+          inLaminatingAt: undefined,
+          inLaminatingBy: undefined,
+          inFoils: undefined,
+          inFoilsAt: undefined,
+          inFoilsBy: undefined,
+          inPerforation: undefined,
+          inPerforationAt: undefined,
+          inPerforationBy: undefined
+        }
+      : {};
+
+    const updatedOrder: ProductionOrder = {
+      ...currentOrder,
+      ...clearedOtherFlags,
+      [flagKey]: nextState ? true : false,
+      [atKey]: nextState ? now : undefined,
+      [byKey]: nextState ? user.fullName : undefined,
+      updatedAt: now,
+      history: this.appendHistory(currentOrder.history, logEntry)
+    };
+
+    orders[index] = updatedOrder;
+    this.saveOrdersToStorage(orders);
+    this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -1178,338 +1509,156 @@ class StorageService {
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextReady = !currentOrder.readyForAudit;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextReady
-        ? `Marcó la OP ${orderId} como LISTO PARA AUDITORÍA`
-        : `Retiró la marca Listo para Auditoría en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      readyForAudit: nextReady,
-      readyForAuditAt: nextReady ? now : undefined,
-      readyForAuditBy: nextReady ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'readyForAudit',
+      'readyForAuditAt',
+      'readyForAuditBy',
+      'LISTO PARA AUDITORÍA',
+      'Listo para Auditoría'
+    );
   }
 
   public toggleOrderReadyForDelivery(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextReady = !currentOrder.readyForDelivery;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextReady
-        ? `Marcó la OP ${orderId} como LISTO POR ENTREGAR`
-        : `Retiró la marca Listo por Entregar en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      readyForDelivery: nextReady,
-      readyForDeliveryAt: nextReady ? now : undefined,
-      readyForDeliveryBy: nextReady ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'readyForDelivery',
+      'readyForDeliveryAt',
+      'readyForDeliveryBy',
+      'LISTO POR ENTREGAR',
+      'Listo por Entregar'
+    );
   }
 
   public toggleOrderInRevision(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inRevision;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN REVISIÓN`
-        : `Retiró la marca En Revisión en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inRevision: nextState,
-      inRevisionAt: nextState ? now : undefined,
-      inRevisionBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inRevision',
+      'inRevisionAt',
+      'inRevisionBy',
+      'EN REVISIÓN',
+      'En Revisión'
+    );
   }
 
   public toggleOrderInDieCut(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inDieCut;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN TROQUELADO`
-        : `Retiró la marca En Troquelado en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inDieCut: nextState,
-      inDieCutAt: nextState ? now : undefined,
-      inDieCutBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inDieCut',
+      'inDieCutAt',
+      'inDieCutBy',
+      'EN TROQUELADO',
+      'En Troquelado'
+    );
   }
 
   public toggleOrderInThreading(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inThreading;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN ENHEBRADO`
-        : `Retiró la marca En Enhebrado en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inThreading: nextState,
-      inThreadingAt: nextState ? now : undefined,
-      inThreadingBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inThreading',
+      'inThreadingAt',
+      'inThreadingBy',
+      'EN ENHEBRADO',
+      'En Enhebrado'
+    );
   }
 
   public toggleOrderInMounting(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inMounting;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN CONTRAPLACADO`
-        : `Retiró la marca En Contraplacado en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inMounting: nextState,
-      inMountingAt: nextState ? now : undefined,
-      inMountingBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inMounting',
+      'inMountingAt',
+      'inMountingBy',
+      'EN CONTRAPLACADO',
+      'En Contraplacado'
+    );
   }
 
   public toggleOrderInSpotUv(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inSpotUv;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN UV SECTORIZADO`
-        : `Retiró la marca En UV Sectorizado en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inSpotUv: nextState,
-      inSpotUvAt: nextState ? now : undefined,
-      inSpotUvBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inSpotUv',
+      'inSpotUvAt',
+      'inSpotUvBy',
+      'EN UV SECTORIZADO',
+      'En UV Sectorizado'
+    );
   }
 
   public toggleOrderInLaminating(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
-
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inLaminating;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN PLASTIFICADO`
-        : `Retiró la marca En Plastificado en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inLaminating: nextState,
-      inLaminatingAt: nextState ? now : undefined,
-      inLaminatingBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inLaminating',
+      'inLaminatingAt',
+      'inLaminatingBy',
+      'EN PLASTIFICADO',
+      'En Plastificado'
+    );
   }
 
   public toggleOrderInFoils(
     orderId: string,
     user: UserAccount
   ): ProductionOrder | null {
-    const orders = this.getOrders();
-    const index = orders.findIndex((o) => o.id === orderId);
-    if (index === -1) return null;
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inFoils',
+      'inFoilsAt',
+      'inFoilsBy',
+      'EN FOILS',
+      'En Foils'
+    );
+  }
 
-    const currentOrder = orders[index];
-    const now = new Date().toISOString();
-    const nextState = !currentOrder.inFoils;
-
-    const logEntry: ActivityLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      timestamp: now,
-      userName: user.fullName,
-      userRole: user.role,
-      action: nextState
-        ? `Marcó la OP ${orderId} como EN FOILS`
-        : `Retiró la marca En Foils en ${orderId}`
-    };
-
-    const updatedOrder: ProductionOrder = {
-      ...currentOrder,
-      inFoils: nextState,
-      inFoilsAt: nextState ? now : undefined,
-      inFoilsBy: nextState ? user.fullName : undefined,
-      updatedAt: now,
-      history: [logEntry, ...(currentOrder.history || [])]
-    };
-
-    orders[index] = updatedOrder;
-    this.saveOrdersToStorage(orders);
-    this.broadcast(logEntry);
-    return updatedOrder;
+  public toggleOrderInPerforation(
+    orderId: string,
+    user: UserAccount
+  ): ProductionOrder | null {
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inPerforation',
+      'inPerforationAt',
+      'inPerforationBy',
+      'EN PERFORACIÓN',
+      'En Perforación'
+    );
   }
 
   public resetToDefaults(): ProductionOrder[] {
     this.saveOrdersToStorage(INITIAL_ORDERS);
     this.broadcast();
+    void cloudSyncService.replaceAllOrders(INITIAL_ORDERS).catch(() => {});
     return INITIAL_ORDERS;
   }
 
@@ -1551,6 +1700,7 @@ class StorageService {
     };
 
     this.broadcast(logEntry);
+    void cloudSyncService.replaceAllOrders([]).catch(() => {});
     return {
       success: true,
       message: 'Todos los datos y órdenes han sido eliminados correctamente.'
@@ -1601,13 +1751,23 @@ class StorageService {
     const updatedStages = [...order.stages];
     updatedStages[stageIndex] = updatedStage;
 
+    const mermaTotal = updatedStages.reduce((acc, s) => acc + (s.scrapQuantity || 0), 0);
+
     let overallStatus = order.status;
     let nextStageId = order.currentStageId;
 
     if (newStatus === 'completed') {
-      const nextPendingIndex = updatedStages.findIndex((s, idx) => idx > stageIndex && s.status !== 'completed');
-      if (nextPendingIndex !== -1) {
-        nextStageId = updatedStages[nextPendingIndex].id;
+      const nextFinishingPending = updatedStages.find(
+        (s) => s.id !== 'printing' && s.status !== 'completed' && s.required !== false
+      );
+      if (nextFinishingPending) {
+        nextStageId = nextFinishingPending.id;
+      } else {
+        const firstFinishingStage = updatedStages.find((s) => s.id !== 'printing');
+        nextStageId = firstFinishingStage ? firstFinishingStage.id : 'laminating';
+      }
+      if (order.status !== 'entregada') {
+        overallStatus = 'en_proceso';
       }
     } else if (newStatus === 'in_progress') {
       overallStatus = 'en_proceso';
@@ -1632,13 +1792,15 @@ class StorageService {
       stages: updatedStages,
       currentStageId: nextStageId,
       status: overallStatus,
+      mermaTotal,
       updatedAt: now,
-      history: [logEntry, ...(order.history || [])]
+      history: this.appendHistory(order.history, logEntry)
     };
 
     orders[orderIndex] = updatedOrder;
     this.saveOrdersToStorage(orders);
     this.broadcast(logEntry);
+    void cloudSyncService.upsertOrder(updatedOrder).catch(() => {});
     return updatedOrder;
   }
 
@@ -1653,9 +1815,7 @@ class StorageService {
       }
       const parsed = JSON.parse(data) as UserAccount[];
       const hasObsolete = parsed.some((u) => u.username === 'admin' || u.username === 'planificacion' || u.username === 'impresion');
-      const hasHector = parsed.some((u) => u.username === 'hector');
-      const hasSerapio = parsed.some((u) => u.username === 'serapio');
-      if (hasObsolete || !hasHector || !hasSerapio) {
+      if (parsed.length === 0 || hasObsolete) {
         this.saveUsersToStorage(INITIAL_USERS);
         return INITIAL_USERS;
       }
@@ -1677,7 +1837,11 @@ class StorageService {
 
   public saveUsersToStorage(users: UserAccount[]) {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(USERS_KEY, JSON.stringify(users));
+      try {
+        localStorage.setItem(USERS_KEY, JSON.stringify(users));
+      } catch (e) {
+        console.warn('No se pudo guardar usuarios en localStorage:', e);
+      }
     }
   }
 
@@ -1696,6 +1860,7 @@ class StorageService {
       updated = [...users, userToSave];
     }
     this.saveUsersToStorage(updated);
+    void cloudSyncService.upsertStaffUser(userToSave).catch(() => {});
     return updated;
   }
 
@@ -1711,6 +1876,7 @@ class StorageService {
       permissions: user.permissions || users[index].permissions || getDefaultPermissionsForUser(user.roleTitle, user.role, user.stationSpecialty)
     };
     this.saveUsersToStorage(updated);
+    void cloudSyncService.upsertStaffUser(updated[index]).catch(() => {});
 
     const logEntry: ActivityLogEntry = {
       id: `log-${Date.now()}`,
@@ -1747,6 +1913,7 @@ class StorageService {
     const updated = [...users];
     updated[index] = updatedUser;
     this.saveUsersToStorage(updated);
+    void cloudSyncService.upsertStaffUser(updatedUser).catch(() => {});
 
     const logEntry: ActivityLogEntry = {
       id: `log-${Date.now()}`,
@@ -1785,6 +1952,7 @@ class StorageService {
 
     const filtered = users.filter((u) => u.id !== userId);
     this.saveUsersToStorage(filtered);
+    void cloudSyncService.deleteStaffUser(userId).catch(() => {});
 
     const logEntry: ActivityLogEntry = {
       id: `log-${Date.now()}`,
@@ -1804,14 +1972,14 @@ class StorageService {
       { id: 'm-printing-1', name: 'Komori offset', stageId: 'printing', status: 'active', defaultOperator: 'Serapio' },
       { id: 'm-printing-2', name: 'GTO offset', stageId: 'printing', status: 'active', defaultOperator: 'Marcelo' },
       { id: 'm-laminating-1', name: 'Plastificadora', stageId: 'laminating', status: 'active', defaultOperator: 'Arnaldo' },
-      { id: 'm-serigraphy-1', name: 'Serigrafia 1', stageId: 'serigraphy', status: 'active', defaultOperator: 'Eusebio' },
-      { id: 'm-serigraphy-2', name: 'Serigrafia 2', stageId: 'serigraphy', status: 'active', defaultOperator: 'Joel' },
-      { id: 'm-mounting-1', name: 'Mesa de Contraplacado', stageId: 'mounting', status: 'active' },
+      { id: 'm-uv-1', name: 'Serigrafia UV 1', stageId: 'uv_sectorizado', status: 'active', defaultOperator: 'Eusebio' },
+      { id: 'm-uv-2', name: 'Serigrafia UV 2', stageId: 'uv_sectorizado', status: 'active', defaultOperator: 'Joel' },
+      { id: 'm-repujado-1', name: 'Prensa de Repujado', stageId: 'repujado', status: 'active', defaultOperator: 'Carlos' },
+      { id: 'm-mounting-1', name: 'Mesa de Contraplacado', stageId: 'mounting', status: 'active', defaultOperator: 'Juan' },
       { id: 'm-sheet_inspection-1', name: 'Mesa de Inspección', stageId: 'sheet_inspection', status: 'active' },
-      { id: 'm-perforation-1', name: 'Perforadora Automática', stageId: 'perforation', status: 'active' },
-      { id: 'm-die_cut-1', name: 'Guillotina', stageId: 'die_cut', status: 'active', defaultOperator: 'Hector' },
-      { id: 'm-die_cut-2', name: 'Troqueladora 1', stageId: 'die_cut', status: 'active', defaultOperator: 'Miguel' },
-      { id: 'm-die_cut-3', name: 'Troqueladora 2', stageId: 'die_cut', status: 'active', defaultOperator: 'Severino' },
+      { id: 'm-corte-1', name: 'Guillotina', stageId: 'corte', status: 'active', defaultOperator: 'Hector' },
+      { id: 'm-troquelado-1', name: 'Troqueladora 1', stageId: 'troquelado', status: 'active', defaultOperator: 'Miguel' },
+      { id: 'm-troquelado-2', name: 'Troqueladora 2', stageId: 'troquelado', status: 'active', defaultOperator: 'Severino' },
       { id: 'm-quality-1', name: 'Mesa de Control QC', stageId: 'quality', status: 'active' },
       { id: 'm-dispatch-1', name: 'Zona de Despacho Logístico', stageId: 'dispatch', status: 'active' }
     ];
@@ -1828,14 +1996,43 @@ class StorageService {
       }
       const parsed = JSON.parse(data) as MachineConfig[];
       const hasOldMachines = parsed.some((m) => m.name.includes('Heidelberg') || m.name.includes('Polar 115') || m.name.includes('Autobond'));
-      const hasGuillotina = parsed.some((m) => m.name === 'Guillotina');
-      const hasKomori = parsed.some((m) => m.name === 'Komori offset');
-      if (hasOldMachines || !hasGuillotina || !hasKomori) {
+      if (parsed.length === 0 || hasOldMachines) {
         const defaults = this.getDefaultMachines();
         this.saveMachinesToStorage(defaults);
         return defaults;
       }
-      return parsed;
+
+      let changed = false;
+      const migrated = parsed.map((m) => {
+        let nextStageId: ProcessStageId = m.stageId;
+        let nextName = m.name;
+
+        if (m.stageId === ('serigraphy' as any)) {
+          nextStageId = 'uv_sectorizado';
+          if (m.name === 'Serigrafia 1') nextName = 'Serigrafia UV 1';
+          else if (m.name === 'Serigrafia 2') nextName = 'Serigrafia UV 2';
+        } else if (m.stageId === ('perforation' as any)) {
+          nextStageId = 'repujado';
+          if (m.name === 'Perforadora Automática') nextName = 'Prensa de Repujado';
+        } else if (m.stageId === ('die_cut' as any)) {
+          nextStageId = m.name.toLowerCase().includes('guillotina') ? 'corte' : 'troquelado';
+        } else if (m.stageId === ('pre_press' as any) || m.stageId === ('ctp' as any)) {
+          nextStageId = 'printing';
+        } else if (m.stageId === ('finishing' as any) || m.stageId === ('binding' as any)) {
+          nextStageId = 'laminating';
+        }
+
+        if (nextStageId !== m.stageId || nextName !== m.name) {
+          changed = true;
+          return { ...m, stageId: nextStageId, name: nextName };
+        }
+        return m;
+      });
+
+      if (changed) {
+        this.saveMachinesToStorage(migrated);
+      }
+      return migrated;
     } catch {
       return this.getDefaultMachines();
     }
@@ -1853,7 +2050,11 @@ class StorageService {
 
   public saveMachinesToStorage(machines: MachineConfig[]) {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(MACHINES_KEY, JSON.stringify(machines));
+      try {
+        localStorage.setItem(MACHINES_KEY, JSON.stringify(machines));
+      } catch (e) {
+        console.warn('No se pudo guardar máquinas en localStorage:', e);
+      }
     }
   }
 
@@ -1866,6 +2067,7 @@ class StorageService {
     };
     const updated = [...machines, newMachine];
     this.saveMachinesToStorage(updated);
+    void cloudSyncService.upsertMachine(newMachine).catch(() => {});
 
     const stageDef = PRINTING_STAGES.find((s) => s.id === machineData.stageId);
     const logEntry: ActivityLogEntry = {
@@ -1895,6 +2097,7 @@ class StorageService {
     const updated = [...machines];
     updated[index] = updatedMachine;
     this.saveMachinesToStorage(updated);
+    void cloudSyncService.upsertMachine(updatedMachine).catch(() => {});
 
     const stageDef = PRINTING_STAGES.find((s) => s.id === updatedMachine.stageId);
     const logEntry: ActivityLogEntry = {
@@ -1917,6 +2120,7 @@ class StorageService {
 
     const filtered = machines.filter((m) => m.id !== id);
     this.saveMachinesToStorage(filtered);
+    void cloudSyncService.deleteMachine(id).catch(() => {});
 
     const stageDef = PRINTING_STAGES.find((s) => s.id === target.stageId);
     const logEntry: ActivityLogEntry = {
@@ -1935,6 +2139,7 @@ class StorageService {
   public resetMachinesToDefaults(actingUser: UserAccount): MachineConfig[] {
     const defaults = this.getDefaultMachines();
     this.saveMachinesToStorage(defaults);
+    void cloudSyncService.replaceAllMachines(defaults).catch(() => {});
 
     const logEntry: ActivityLogEntry = {
       id: `log-${Date.now()}`,
@@ -2058,11 +2263,15 @@ class StorageService {
 
   public setSession(user: UserAccount | null) {
     if (typeof window === 'undefined') return;
-    localStorage.removeItem(LEGACY_SESSION_KEY);
-    if (user) {
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
-    } else {
-      sessionStorage.removeItem(SESSION_KEY);
+    try {
+      localStorage.removeItem(LEGACY_SESSION_KEY);
+      if (user) {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
+      } else {
+        sessionStorage.removeItem(SESSION_KEY);
+      }
+    } catch (e) {
+      console.warn('No se pudo actualizar sessionStorage:', e);
     }
   }
 }

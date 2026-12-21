@@ -34,6 +34,7 @@ interface StageUpdateModalProps {
       notes?: string;
       scrapQuantity?: number;
       producedQuantity?: number;
+      sheetsInRun?: number;
     }
   ) => void;
   onUpdateTimer?: (orderId: string, timerData: any) => void;
@@ -61,7 +62,7 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
 
   useEffect(() => {
     if (order) {
-      const targetStageId = initialStageId || order.currentStageId || 'pre_press';
+      const targetStageId = initialStageId || order.currentStageId || 'printing';
       setSelectedStageId(targetStageId);
       const stageData = order.stages.find((s) => s.id === targetStageId);
       const stageDef = PRINTING_STAGES.find((s) => s.id === targetStageId);
@@ -95,15 +96,13 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
     if (!canEditCurrentStage) {
       return;
     }
-    if (sheetsInRun !== (order.sheetsInRun || 0)) {
-      storageService.updateSheetsInRun(order.id, sheetsInRun, (currentUser || undefined) as any);
-    }
     onUpdateStage(order.id, selectedStageId, {
       status,
       machine: machine.trim() || undefined,
       notes: notes.trim() || undefined,
       scrapQuantity: Number(scrapQuantity) || 0,
-      producedQuantity: Number(producedQuantity) || 0
+      producedQuantity: Number(producedQuantity) || 0,
+      sheetsInRun: sheetsInRun !== (order.sheetsInRun || 0) ? sheetsInRun : undefined
     });
     onClose();
   };
@@ -140,7 +139,7 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
               Selecciona el Proceso a Actualizar
             </label>
-            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
               {PRINTING_STAGES.map((s, idx) => {
                 const stageData = order.stages.find((st) => st.id === s.id);
                 const isSelected = selectedStageId === s.id;

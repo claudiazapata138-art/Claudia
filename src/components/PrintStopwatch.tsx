@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { ProductionOrder, UserAccount, StageStatus } from '../types';
 import { formatQuantity } from '../utils/numberUtils';
+import { storageService } from '../services/storageService';
+import { ConfirmModal } from './ConfirmModal';
 
 interface PrintStopwatchProps {
   order: ProductionOrder;
@@ -51,6 +53,7 @@ export const PrintStopwatch: React.FC<PrintStopwatchProps> = ({
   const [producedCount, setProducedCount] = useState<number>(() => {
     return printStage?.producedQuantity || 0;
   });
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   const intervalRef = useRef<any>(null);
 
@@ -103,7 +106,7 @@ export const PrintStopwatch: React.FC<PrintStopwatchProps> = ({
       timerElapsedSeconds: elapsedSeconds,
       timerIsRunning: true,
       status: 'in_progress',
-      machine: printStage?.machine || 'Prensa Heidelberg CD 102'
+      machine: printStage?.machine || storageService.getMachinesByStage('printing')[0] || 'Komori offset'
     });
   };
 
@@ -133,14 +136,17 @@ export const PrintStopwatch: React.FC<PrintStopwatchProps> = ({
   };
 
   const handleReset = () => {
-    if (confirm('¿Reiniciar el cronómetro de tiraje a 00:00:00?')) {
-      setIsRunning(false);
-      setElapsedSeconds(0);
-      onUpdateTimer(order.id, {
-        timerElapsedSeconds: 0,
-        timerIsRunning: false
-      });
-    }
+    setShowResetConfirm(true);
+  };
+
+  const confirmReset = () => {
+    setIsRunning(false);
+    setElapsedSeconds(0);
+    onUpdateTimer(order.id, {
+      timerElapsedSeconds: 0,
+      timerIsRunning: false
+    });
+    setShowResetConfirm(false);
   };
 
   // Calculate live cadence (pliegos / hora)
@@ -158,6 +164,7 @@ export const PrintStopwatch: React.FC<PrintStopwatchProps> = ({
         </span>
         {!isRunning ? (
           <button
+            type="button"
             onClick={handleStart}
             className="p-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-bold px-2 flex items-center space-x-1"
             title="Iniciar Tiraje de Impresión"
@@ -167,6 +174,7 @@ export const PrintStopwatch: React.FC<PrintStopwatchProps> = ({
           </button>
         ) : (
           <button
+            type="button"
             onClick={handleFinish}
             className="p-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold px-2 flex items-center space-x-1"
             title="Terminar Tiraje de Impresión"
@@ -329,6 +337,16 @@ export const PrintStopwatch: React.FC<PrintStopwatchProps> = ({
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        isOpen={showResetConfirm}
+        title="Reiniciar cronómetro"
+        message="¿Reiniciar el cronómetro de tiraje a 00:00:00?"
+        confirmLabel="Reiniciar a 0"
+        variant="warning"
+        onConfirm={confirmReset}
+        onCancel={() => setShowResetConfirm(false)}
+      />
     </div>
   );
 };

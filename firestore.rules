@@ -1,0 +1,427 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitives & Hardened Global Helpers
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isEmailVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isValidId(id) { return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'claudiazapata138@gmail.com';
+    }
+
+    function isActiveMemberDoc() {
+      return isEmailVerified()
+        && exists(/databases/$(database)/documents/team_members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/team_members/$(request.auth.uid)).data.active == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isActiveMemberDoc()
+        && get(/databases/$(database)/documents/team_members/$(request.auth.uid)).data.accessLevel == 'admin'
+      );
+    }
+
+    function isTeamMember() {
+      return isBootstrappedAdmin() || isActiveMemberDoc();
+    }
+
+    function isServerTimeWindow(ts) {
+      return ts is timestamp && (
+        ts == request.time
+        || (
+          ts.toMillis() >= request.time.toMillis() - 300000
+          && ts.toMillis() <= request.time.toMillis() + 300000
+        )
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || (data[key] is int || data[key] is float);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'workspaceId', 'id', 'client', 'jobName', 'productType', 'quantity',
+        'paper', 'priority', 'entryDate', 'deliveryDate', 'stages',
+        'currentStageId', 'status', 'mermaTotal', 'history',
+        'createdAt', 'updatedAt', 'updatedByUid', 'serverCreatedAt', 'serverUpdatedAt'
+      ])
+      && data.keys().hasOnly([
+        'workspaceId', 'id', 'purchaseOrder', 'itemCode', 'client', 'jobName',
+        'productType', 'quantity', 'sheetsInRun', 'paper', 'inkColors',
+        'priority', 'priorityMode', 'entryDate', 'deliveryDate', 'stages',
+        'currentStageId', 'status', 'specialInstructions', 'finishingDetails',
+        'finishingSpecs', 'mermaTotal', 'unitPrice', 'totalPrice', 'currency',
+        'history', 'assignedOperator',
+        'readyForAudit', 'readyForAuditAt', 'readyForAuditBy',
+        'readyForDelivery', 'readyForDeliveryAt', 'readyForDeliveryBy',
+        'inRevision', 'inRevisionAt', 'inRevisionBy',
+        'inDieCut', 'inDieCutAt', 'inDieCutBy',
+        'inThreading', 'inThreadingAt', 'inThreadingBy',
+        'inMounting', 'inMountingAt', 'inMountingBy',
+        'inSpotUv', 'inSpotUvAt', 'inSpotUvBy',
+        'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
+        'inFoils', 'inFoilsAt', 'inFoilsBy',
+        'inPerforation', 'inPerforationAt', 'inPerforationBy',
+        'createdAt', 'updatedAt', 'updatedByUid', 'serverCreatedAt', 'serverUpdatedAt'
+      ])
+      && data.workspaceId == 'rf-impresiones'
+      && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+      && data.client is string && data.client.size() >= 1 && data.client.size() <= 200
+      && data.jobName is string && data.jobName.size() >= 1 && data.jobName.size() <= 400
+      && data.productType is string && data.productType.size() <= 200
+      && (data.quantity is int || data.quantity is float) && data.quantity >= 0
+      && data.paper is string && data.paper.size() <= 300
+      && data.priority in ['urgente', 'alta', 'normal', 'baja']
+      && (!('priorityMode' in data) || data.priorityMode in ['auto', 'manual'])
+      && data.entryDate is string && data.entryDate.size() <= 64
+      && data.deliveryDate is string && data.deliveryDate.size() <= 64
+      && data.stages is list && data.stages.size() >= 1 && data.stages.size() <= 15 && data.stages[0] is map
+      && data.currentStageId is string && data.currentStageId.size() >= 1 && data.currentStageId.size() <= 64
+      && data.status in ['en_espera', 'en_proceso', 'pausada', 'finalizada', 'entregada']
+      && (data.mermaTotal is int || data.mermaTotal is float) && data.mermaTotal >= 0
+      && data.history is list && data.history.size() <= 30 && (data.history.size() == 0 || data.history[0] is map)
+      && data.createdAt is string && data.createdAt.size() <= 64
+      && data.updatedAt is string && data.updatedAt.size() <= 64
+      && data.updatedByUid is string && data.updatedByUid.size() <= 128 && data.updatedByUid == request.auth.uid
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp
+      && isOptionalString(data, 'purchaseOrder', 128)
+      && isOptionalString(data, 'itemCode', 128)
+      && isOptionalNumber(data, 'sheetsInRun')
+      && isOptionalString(data, 'inkColors', 100)
+      && isOptionalString(data, 'specialInstructions', 2000)
+      && isOptionalString(data, 'finishingDetails', 2000)
+      && (!('finishingSpecs' in data) || data.finishingSpecs is map)
+      && isOptionalNumber(data, 'unitPrice')
+      && isOptionalNumber(data, 'totalPrice')
+      && isOptionalString(data, 'currency', 10)
+      && isOptionalString(data, 'assignedOperator', 128)
+      && isOptionalBool(data, 'readyForAudit') && isOptionalString(data, 'readyForAuditAt', 64) && isOptionalString(data, 'readyForAuditBy', 128)
+      && isOptionalBool(data, 'readyForDelivery') && isOptionalString(data, 'readyForDeliveryAt', 64) && isOptionalString(data, 'readyForDeliveryBy', 128)
+      && isOptionalBool(data, 'inRevision') && isOptionalString(data, 'inRevisionAt', 64) && isOptionalString(data, 'inRevisionBy', 128)
+      && isOptionalBool(data, 'inDieCut') && isOptionalString(data, 'inDieCutAt', 64) && isOptionalString(data, 'inDieCutBy', 128)
+      && isOptionalBool(data, 'inThreading') && isOptionalString(data, 'inThreadingAt', 64) && isOptionalString(data, 'inThreadingBy', 128)
+      && isOptionalBool(data, 'inMounting') && isOptionalString(data, 'inMountingAt', 64) && isOptionalString(data, 'inMountingBy', 128)
+      && isOptionalBool(data, 'inSpotUv') && isOptionalString(data, 'inSpotUvAt', 64) && isOptionalString(data, 'inSpotUvBy', 128)
+      && isOptionalBool(data, 'inLaminating') && isOptionalString(data, 'inLaminatingAt', 64) && isOptionalString(data, 'inLaminatingBy', 128)
+      && isOptionalBool(data, 'inFoils') && isOptionalString(data, 'inFoilsAt', 64) && isOptionalString(data, 'inFoilsBy', 128)
+      && isOptionalBool(data, 'inPerforation') && isOptionalString(data, 'inPerforationAt', 64) && isOptionalString(data, 'inPerforationBy', 128);
+    }
+
+    function isValidMachine(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'name', 'stageId', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.keys().hasOnly(['workspaceId', 'id', 'name', 'stageId', 'brandModel', 'status', 'defaultOperator', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.workspaceId == 'rf-impresiones'
+      && isValidId(data.id)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.stageId is string && data.stageId.size() >= 1 && data.stageId.size() <= 64
+      && isOptionalString(data, 'brandModel', 120)
+      && (!('status' in data) || data.status in ['active', 'maintenance', 'offline'])
+      && isOptionalString(data, 'defaultOperator', 120)
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidStaffUser(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'username', 'fullName', 'role', 'passwordHash', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.keys().hasOnly([
+        'workspaceId', 'id', 'username', 'fullName', 'role', 'roleTitle',
+        'stationSpecialty', 'permissions', 'passwordHash', 'pin', 'avatarBg',
+        'serverCreatedAt', 'serverUpdatedAt'
+      ])
+      && data.workspaceId == 'rf-impresiones'
+      && isValidId(data.id)
+      && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+      && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+      && data.role in ['admin', 'operator']
+      && isOptionalString(data, 'roleTitle', 80)
+      && isOptionalString(data, 'stationSpecialty', 64)
+      && (!('permissions' in data) || data.permissions is map)
+      && data.passwordHash is string && data.passwordHash.size() <= 128
+      && isOptionalString(data, 'pin', 32)
+      && isOptionalString(data, 'avatarBg', 64)
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidTeamMember(data, uid) {
+      return data.keys().hasAll(['workspaceId', 'uid', 'email', 'accessLevel', 'active', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.keys().hasOnly(['workspaceId', 'uid', 'email', 'displayName', 'accessLevel', 'active', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.workspaceId == 'rf-impresiones'
+      && isValidId(data.uid) && data.uid == uid
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && isOptionalString(data, 'displayName', 120)
+      && data.accessLevel in ['admin', 'member']
+      && data.active is bool
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidJoinRequest(data, uid) {
+      return data.keys().hasAll(['workspaceId', 'uid', 'email', 'serverCreatedAt'])
+      && data.keys().hasOnly(['workspaceId', 'uid', 'email', 'displayName', 'note', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.workspaceId == 'rf-impresiones'
+      && isValidId(data.uid) && data.uid == uid
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && request.auth.token.email is string
+      && data.email.lower() == request.auth.token.email.lower()
+      && isOptionalString(data, 'displayName', 120)
+      && isOptionalString(data, 'note', 200)
+      && data.serverCreatedAt is timestamp
+      && (!('serverUpdatedAt' in data) || data.serverUpdatedAt is timestamp);
+    }
+
+    function isValidSystemDoc(data) {
+      return data.keys().hasAll(['workspaceId', 'initializedByUid', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.keys().hasOnly(['workspaceId', 'initializedByUid', 'serverCreatedAt', 'serverUpdatedAt'])
+      && data.workspaceId == 'rf-impresiones'
+      && isValidId(data.initializedByUid) && data.initializedByUid == request.auth.uid
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isMemberOrderUpdateKeys(affected, allowServerCreatedAtRepair) {
+      return affected.hasOnly([
+        'purchaseOrder', 'itemCode', 'client', 'jobName', 'productType',
+        'quantity', 'sheetsInRun', 'paper', 'priority', 'priorityMode',
+        'entryDate', 'deliveryDate', 'stages', 'currentStageId', 'status',
+        'specialInstructions', 'finishingDetails', 'finishingSpecs',
+        'mermaTotal', 'history', 'assignedOperator',
+        'readyForAudit', 'readyForAuditAt', 'readyForAuditBy',
+        'readyForDelivery', 'readyForDeliveryAt', 'readyForDeliveryBy',
+        'inRevision', 'inRevisionAt', 'inRevisionBy',
+        'inDieCut', 'inDieCutAt', 'inDieCutBy',
+        'inThreading', 'inThreadingAt', 'inThreadingBy',
+        'inMounting', 'inMountingAt', 'inMountingBy',
+        'inSpotUv', 'inSpotUvAt', 'inSpotUvBy',
+        'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
+        'inFoils', 'inFoilsAt', 'inFoilsBy',
+        'inPerforation', 'inPerforationAt', 'inPerforationBy',
+        'updatedAt', 'updatedByUid', 'serverUpdatedAt'
+      ]) || (
+        allowServerCreatedAtRepair && affected.hasOnly([
+          'purchaseOrder', 'itemCode', 'client', 'jobName', 'productType',
+          'quantity', 'sheetsInRun', 'paper', 'priority', 'priorityMode',
+          'entryDate', 'deliveryDate', 'stages', 'currentStageId', 'status',
+          'specialInstructions', 'finishingDetails', 'finishingSpecs',
+          'mermaTotal', 'history', 'assignedOperator',
+          'readyForAudit', 'readyForAuditAt', 'readyForAuditBy',
+          'readyForDelivery', 'readyForDeliveryAt', 'readyForDeliveryBy',
+          'inRevision', 'inRevisionAt', 'inRevisionBy',
+          'inDieCut', 'inDieCutAt', 'inDieCutBy',
+          'inThreading', 'inThreadingAt', 'inThreadingBy',
+          'inMounting', 'inMountingAt', 'inMountingBy',
+          'inSpotUv', 'inSpotUvAt', 'inSpotUvBy',
+          'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
+          'inFoils', 'inFoilsAt', 'inFoilsBy',
+          'inPerforation', 'inPerforationAt', 'inPerforationBy',
+          'updatedAt', 'updatedByUid', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+      );
+    }
+
+    // Orders collection
+    match /orders/{orderDocId} {
+      allow get: if isEmailVerified() && isValidId(orderDocId) && (
+        isAdmin()
+        || (isActiveMemberDoc() && (resource == null || (('workspaceId' in existing()) && existing().workspaceId == 'rf-impresiones')))
+      );
+      allow list: if isTeamMember() && existing().workspaceId == 'rf-impresiones';
+
+      allow create: if isEmailVerified()
+        && isValidId(orderDocId)
+        && isValidOrder(incoming())
+        && isServerTimeWindow(incoming().serverCreatedAt)
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isTeamMember();
+
+      allow update: if isEmailVerified()
+        && isValidId(orderDocId)
+        && isValidOrder(incoming())
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && (
+          (
+            isAdmin()
+            && (!('id' in existing()) || !(existing().id is string) || existing().id.size() == 0 || existing().id.size() > 128 || incoming().id == existing().id)
+            && (!('createdAt' in existing()) || !(existing().createdAt is string) || existing().createdAt.size() > 64 || incoming().createdAt == existing().createdAt)
+            && (
+              (('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp) && (incoming().serverCreatedAt == existing().serverCreatedAt || isServerTimeWindow(incoming().serverCreatedAt)))
+              || ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && isServerTimeWindow(incoming().serverCreatedAt))
+            )
+          )
+          || (
+            isActiveMemberDoc()
+            && ('workspaceId' in existing()) && existing().workspaceId == 'rf-impresiones'
+            && incoming().workspaceId == existing().workspaceId
+            && ('id' in existing()) && existing().id is string && existing().id.size() >= 1 && existing().id.size() <= 128
+            && incoming().id == existing().id
+            && ('createdAt' in existing()) && existing().createdAt is string && existing().createdAt.size() <= 64
+            && incoming().createdAt == existing().createdAt
+            && existing().status != 'entregada'
+            && (
+              (
+                ('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp)
+                && incoming().serverCreatedAt == existing().serverCreatedAt
+                && isMemberOrderUpdateKeys(incoming().diff(existing()).affectedKeys(), false)
+              )
+              || (
+                (!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp))
+                && isServerTimeWindow(incoming().serverCreatedAt)
+                && isMemberOrderUpdateKeys(incoming().diff(existing()).affectedKeys(), true)
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(orderDocId) && isAdmin();
+    }
+
+    // Machines catalog
+    match /machines/{machineId} {
+      allow get: if isEmailVerified() && isValidId(machineId) && (
+        isAdmin()
+        || (isActiveMemberDoc() && (resource == null || (('workspaceId' in existing()) && existing().workspaceId == 'rf-impresiones')))
+      );
+      allow list: if isTeamMember() && existing().workspaceId == 'rf-impresiones';
+      allow create: if isEmailVerified()
+        && isValidId(machineId)
+        && isValidMachine(incoming())
+        && isServerTimeWindow(incoming().serverCreatedAt)
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin();
+      allow update: if isEmailVerified()
+        && isValidId(machineId)
+        && isValidMachine(incoming())
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin()
+        && (!('workspaceId' in existing()) || incoming().workspaceId == existing().workspaceId)
+        && (!('id' in existing()) || incoming().id == existing().id)
+        && (
+          (('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp) && (incoming().serverCreatedAt == existing().serverCreatedAt || isServerTimeWindow(incoming().serverCreatedAt)))
+          || ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && isServerTimeWindow(incoming().serverCreatedAt))
+        );
+      allow delete: if isValidId(machineId) && isAdmin();
+    }
+
+    // Staff station profiles (no PII)
+    match /staff_users/{staffId} {
+      allow get: if isEmailVerified() && isValidId(staffId) && (
+        isAdmin()
+        || (isActiveMemberDoc() && (resource == null || (('workspaceId' in existing()) && existing().workspaceId == 'rf-impresiones')))
+      );
+      allow list: if isTeamMember() && existing().workspaceId == 'rf-impresiones';
+      allow create: if isEmailVerified()
+        && isValidId(staffId)
+        && isValidStaffUser(incoming())
+        && isServerTimeWindow(incoming().serverCreatedAt)
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin();
+      allow update: if isEmailVerified()
+        && isValidId(staffId)
+        && isValidStaffUser(incoming())
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin()
+        && (!('workspaceId' in existing()) || incoming().workspaceId == existing().workspaceId)
+        && (!('id' in existing()) || incoming().id == existing().id)
+        && (
+          (('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp) && (incoming().serverCreatedAt == existing().serverCreatedAt || isServerTimeWindow(incoming().serverCreatedAt)))
+          || ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && isServerTimeWindow(incoming().serverCreatedAt))
+        );
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    // Authorized Google team members (PII isolated)
+    match /team_members/{uid} {
+      allow get: if isEmailVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin() && existing().workspaceId == 'rf-impresiones';
+      allow create: if isEmailVerified()
+        && isValidId(uid)
+        && isValidTeamMember(incoming(), uid)
+        && isServerTimeWindow(incoming().serverCreatedAt)
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin();
+      allow update: if isEmailVerified()
+        && isValidId(uid)
+        && isValidTeamMember(incoming(), uid)
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin()
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (
+          (('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp) && (incoming().serverCreatedAt == existing().serverCreatedAt || isServerTimeWindow(incoming().serverCreatedAt)))
+          || ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && isServerTimeWindow(incoming().serverCreatedAt))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Join requests from new Google devices (PII isolated)
+    match /join_requests/{uid} {
+      allow get: if isEmailVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin() && existing().workspaceId == 'rf-impresiones';
+      allow create: if isEmailVerified()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidJoinRequest(incoming(), uid)
+        && isServerTimeWindow(incoming().serverCreatedAt)
+        && (!('serverUpdatedAt' in incoming()) || isServerTimeWindow(incoming().serverUpdatedAt));
+      allow update: if isEmailVerified()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidJoinRequest(incoming(), uid)
+        && (!('workspaceId' in existing()) || incoming().workspaceId == existing().workspaceId)
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (
+          (('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp) && incoming().serverCreatedAt == existing().serverCreatedAt)
+          || ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && isServerTimeWindow(incoming().serverCreatedAt))
+        )
+        && ('serverUpdatedAt' in incoming())
+        && isServerTimeWindow(incoming().serverUpdatedAt);
+      allow delete: if isEmailVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+    }
+
+    // System bootstrap sentinel
+    match /system/{docId} {
+      allow get: if isEmailVerified() && isValidId(docId) && (
+        isAdmin()
+        || (isActiveMemberDoc() && (resource == null || (('workspaceId' in existing()) && existing().workspaceId == 'rf-impresiones')))
+      );
+      allow list: if isAdmin() && existing().workspaceId == 'rf-impresiones';
+      allow create: if isEmailVerified()
+        && isValidId(docId)
+        && isValidSystemDoc(incoming())
+        && isServerTimeWindow(incoming().serverCreatedAt)
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin();
+      allow update: if isEmailVerified()
+        && isValidId(docId)
+        && isValidSystemDoc(incoming())
+        && isServerTimeWindow(incoming().serverUpdatedAt)
+        && isAdmin()
+        && (
+          (('serverCreatedAt' in existing()) && (existing().serverCreatedAt is timestamp) && (incoming().serverCreatedAt == existing().serverCreatedAt || isServerTimeWindow(incoming().serverCreatedAt)))
+          || ((!('serverCreatedAt' in existing()) || !(existing().serverCreatedAt is timestamp)) && isServerTimeWindow(incoming().serverCreatedAt))
+        );
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+  }
+}

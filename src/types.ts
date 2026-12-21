@@ -139,6 +139,9 @@ export interface ProductionOrder {
   inFoils?: boolean; // Indicador de orden en foils desde Acabados
   inFoilsAt?: string;
   inFoilsBy?: string;
+  inPerforation?: boolean; // Indicador de orden en perforación desde Acabados
+  inPerforationAt?: string;
+  inPerforationBy?: string;
   createdAt: string;
   updatedAt: string;
 }
