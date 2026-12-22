@@ -15,7 +15,8 @@ import {
   Link2,
   Sun,
   Shield,
-  CircleDot
+  CircleDot,
+  Slice
 } from 'lucide-react';
 import { ProductionOrder, ProcessStageId, UserAccount, StageStatus, OrderPriority } from '../types';
 import { FINISHING_STAGES } from '../data/initialData';
@@ -61,6 +62,7 @@ interface OperatorStationViewProps {
   onToggleInLaminating?: (orderId: string) => void;
   onToggleInFoils?: (orderId: string) => void;
   onToggleInPerforation?: (orderId: string) => void;
+  onToggleInCutting?: (orderId: string) => void;
 }
 
 export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
@@ -78,7 +80,8 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
   onToggleInSpotUv,
   onToggleInLaminating,
   onToggleInFoils,
-  onToggleInPerforation
+  onToggleInPerforation,
+  onToggleInCutting
 }) => {
   const [opSearchTerm, setOpSearchTerm] = useState('');
   const [opFilterStatus, setOpFilterStatus] = useState<
@@ -91,6 +94,7 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
     | 'in_laminating'
     | 'in_foils'
     | 'in_perforation'
+    | 'in_cutting'
     | 'ready_for_audit'
     | 'ready_for_delivery'
   >('all');
@@ -172,6 +176,11 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
     [ordersFromPrinting]
   );
 
+  const ordersInCuttingCount = useMemo(
+    () => ordersFromPrinting.filter((o) => Boolean(o.inCutting)).length,
+    [ordersFromPrinting]
+  );
+
   const filteredFinishingOrders = useMemo(() => {
     return ordersFromPrinting.filter((o) => {
       if (opFilterStatus === 'in_revision' && !o.inRevision) return false;
@@ -182,6 +191,7 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
       if (opFilterStatus === 'in_laminating' && !o.inLaminating) return false;
       if (opFilterStatus === 'in_foils' && !o.inFoils) return false;
       if (opFilterStatus === 'in_perforation' && !o.inPerforation) return false;
+      if (opFilterStatus === 'in_cutting' && !o.inCutting) return false;
       if (opFilterStatus === 'ready_for_audit' && !o.readyForAudit) return false;
       if (opFilterStatus === 'ready_for_delivery' && !o.readyForDelivery) return false;
 
@@ -364,6 +374,20 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
     );
   };
 
+  const handleToggleCutting = (order: ProductionOrder) => {
+    const nextState = !order.inCutting;
+    if (onToggleInCutting) {
+      onToggleInCutting(order.id);
+    } else {
+      storageService.toggleOrderInCutting(order.id, getFallbackUser());
+    }
+    showToast(
+      nextState
+        ? `🔪 OP ${order.id} marcada como EN CORTE`
+        : `🔪 OP ${order.id}: se retiró la marca En Corte`
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -527,6 +551,19 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
 
           <button
             type="button"
+            onClick={() => setOpFilterStatus('in_cutting')}
+            className={`px-3 py-1.5 rounded-xl font-bold flex items-center space-x-1.5 transition-all ${
+              opFilterStatus === 'in_cutting'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'bg-slate-950 text-emerald-300 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Slice className="w-3.5 h-3.5" />
+            <span>En Corte ({ordersInCuttingCount})</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setOpFilterStatus('ready_for_audit')}
             className={`px-3 py-1.5 rounded-xl font-bold flex items-center space-x-1.5 transition-all ${
               opFilterStatus === 'ready_for_audit'
@@ -653,7 +690,7 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
                   </div>
 
                   {/* Active station status badge */}
-                  {(order.inRevision || order.inDieCut || order.inThreading || order.inMounting || order.inSpotUv || order.inLaminating || order.inFoils || order.inPerforation || order.readyForAudit || order.readyForDelivery) && (
+                  {(order.inRevision || order.inDieCut || order.inThreading || order.inMounting || order.inSpotUv || order.inLaminating || order.inFoils || order.inPerforation || order.inCutting || order.readyForAudit || order.readyForDelivery) && (
                     <div className="flex flex-wrap gap-1">
                       {order.inRevision && (
                         <span className="text-[9px] font-mono font-black text-amber-200 bg-amber-950/90 border border-amber-500/80 px-1.5 py-0.5 rounded inline-flex items-center space-x-1">
@@ -701,6 +738,12 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
                         <span className="text-[9px] font-mono font-black text-rose-200 bg-rose-950/90 border border-rose-500/80 px-1.5 py-0.5 rounded inline-flex items-center space-x-1">
                           <CircleDot className="w-2.5 h-2.5 text-rose-300" />
                           <span>EN PERFORACIÓN</span>
+                        </span>
+                      )}
+                      {order.inCutting && (
+                        <span className="text-[9px] font-mono font-black text-emerald-200 bg-emerald-950/90 border border-emerald-500/80 px-1.5 py-0.5 rounded inline-flex items-center space-x-1">
+                          <Slice className="w-2.5 h-2.5 text-emerald-300" />
+                          <span>EN CORTE</span>
                         </span>
                       )}
                       {order.readyForAudit && (
@@ -876,6 +919,19 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => handleToggleCutting(order)}
+                      className={`px-2 py-2 rounded-lg text-[11px] font-bold border flex items-center justify-center space-x-1 transition-colors ${
+                        order.inCutting
+                          ? 'bg-emerald-600 text-white border-emerald-400'
+                          : 'bg-emerald-950/60 text-emerald-200 border-emerald-700/80'
+                      }`}
+                    >
+                      <Slice className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{order.inCutting ? '✓ EN CORTE' : 'EN CORTE'}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleToggleAuditReady(order)}
                       className={`px-2 py-2 rounded-lg text-[11px] font-bold border flex items-center justify-center space-x-1 transition-colors ${
                         order.readyForAudit
@@ -1027,6 +1083,12 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
                             <span className="text-[9px] font-mono font-black text-rose-200 bg-rose-950/90 border border-rose-500/80 px-1.5 py-0.5 rounded inline-flex items-center space-x-1">
                               <CircleDot className="w-2.5 h-2.5 text-rose-300" />
                               <span>EN PERFORACIÓN</span>
+                            </span>
+                          )}
+                          {order.inCutting && (
+                            <span className="text-[9px] font-mono font-black text-emerald-200 bg-emerald-950/90 border border-emerald-500/80 px-1.5 py-0.5 rounded inline-flex items-center space-x-1">
+                              <Slice className="w-2.5 h-2.5 text-emerald-300" />
+                              <span>EN CORTE</span>
                             </span>
                           )}
                           {order.readyForAudit && (
@@ -1202,6 +1264,19 @@ export const OperatorStationView: React.FC<OperatorStationViewProps> = ({
                             >
                               <CircleDot className="w-3 h-3" />
                               <span>{order.inPerforation ? '✓ EN PERFORACION' : 'EN PERFORACION'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCutting(order)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1 transition-colors ${
+                                order.inCutting
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400'
+                                  : 'bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-200 border-emerald-700/80'
+                              }`}
+                            >
+                              <Slice className="w-3 h-3" />
+                              <span>{order.inCutting ? '✓ EN CORTE' : 'EN CORTE'}</span>
                             </button>
 
                             <button

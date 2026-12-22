@@ -1058,6 +1058,21 @@ export default function App() {
     }
   };
 
+  // Toggle "En Corte" status in Acabados
+  const handleToggleInCutting = (orderId: string) => {
+    const actingUser = getEffectiveUser();
+    const updated = storageService.toggleOrderInCutting(orderId, actingUser);
+    if (updated) {
+      setOrders(storageService.getOrders());
+      setLiveToast({
+        message: updated.inCutting
+          ? `🔪 ${orderId}: Marcada como EN CORTE`
+          : `🔪 ${orderId}: Se retiró el estado En Corte`,
+        timestamp: Date.now()
+      });
+    }
+  };
+
   if (cloudStatus !== 'connected') {
     return (
       <CloudConnectScreen
@@ -1258,6 +1273,7 @@ export default function App() {
                 onToggleInLaminating={handleToggleInLaminating}
                 onToggleInFoils={handleToggleInFoils}
                 onToggleInPerforation={handleToggleInPerforation}
+                onToggleInCutting={handleToggleInCutting}
               />
             )}
 

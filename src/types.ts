@@ -142,6 +142,9 @@ export interface ProductionOrder {
   inPerforation?: boolean; // Indicador de orden en perforación desde Acabados
   inPerforationAt?: string;
   inPerforationBy?: string;
+  inCutting?: boolean; // Indicador de orden en corte desde Acabados
+  inCuttingAt?: string;
+  inCuttingBy?: string;
   createdAt: string;
   updatedAt: string;
 }

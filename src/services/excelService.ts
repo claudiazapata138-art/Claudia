@@ -60,6 +60,7 @@ export const isOrderModified = (order?: ProductionOrder | null): boolean => {
     order.inLaminating ||
     order.inFoils ||
     order.inPerforation ||
+    order.inCutting ||
     order.readyForAudit ||
     order.readyForDelivery
   ) {

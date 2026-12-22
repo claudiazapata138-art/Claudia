@@ -180,6 +180,7 @@ const ALLOWED_ORDER_PAYLOAD_KEYS = new Set([
   'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
   'inFoils', 'inFoilsAt', 'inFoilsBy',
   'inPerforation', 'inPerforationAt', 'inPerforationBy',
+  'inCutting', 'inCuttingAt', 'inCuttingBy',
   'createdAt', 'updatedAt', 'updatedByUid', 'serverCreatedAt', 'serverUpdatedAt'
 ]);
 
@@ -210,7 +211,9 @@ const OPTIONAL_ORDER_STRING_LIMITS: Array<[string, number]> = [
   ['inFoilsAt', 64],
   ['inFoilsBy', 128],
   ['inPerforationAt', 64],
-  ['inPerforationBy', 128]
+  ['inPerforationBy', 128],
+  ['inCuttingAt', 64],
+  ['inCuttingBy', 128]
 ];
 
 const OPTIONAL_ORDER_NUMBER_KEYS = ['sheetsInRun', 'unitPrice', 'totalPrice'];
@@ -225,7 +228,8 @@ const OPTIONAL_ORDER_BOOL_KEYS = [
   'inSpotUv',
   'inLaminating',
   'inFoils',
-  'inPerforation'
+  'inPerforation',
+  'inCutting'
 ];
 
 function isTimestampOrSentinel(value: unknown): boolean {
@@ -811,6 +815,9 @@ class CloudSyncService {
       inPerforation: typeof order.inPerforation === 'boolean' ? order.inPerforation : undefined,
       inPerforationAt: optionalString(order.inPerforationAt, 64),
       inPerforationBy: optionalString(order.inPerforationBy, 128),
+      inCutting: typeof order.inCutting === 'boolean' ? order.inCutting : undefined,
+      inCuttingAt: optionalString(order.inCuttingAt, 64),
+      inCuttingBy: optionalString(order.inCuttingBy, 128),
       createdAt,
       updatedAt: clampString(order.updatedAt || nowIso, 64, nowIso).trim() || nowIso,
       updatedByUid: uid,
@@ -874,7 +881,10 @@ class CloudSyncService {
       'inFoilsBy',
       'inPerforation',
       'inPerforationAt',
-      'inPerforationBy'
+      'inPerforationBy',
+      'inCutting',
+      'inCuttingAt',
+      'inCuttingBy'
     ];
 
     if (this.isAdminUser) {

@@ -36,7 +36,8 @@ import {
   X,
   Sun,
   Shield,
-  CircleDot
+  CircleDot,
+  Slice
 } from 'lucide-react';
 import { ProductionOrder, ProcessStageId, OrderPriority, OrderOverallStatus, UserAccount } from '../types';
 import { PRINTING_STAGES, FINISHING_STAGES } from '../data/initialData';
@@ -559,7 +560,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
               className="w-full bg-slate-950 border border-slate-800 text-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-cyan-500"
             >
               <option value="all">Todas las etapas</option>
-              {PRINTING_STAGES.map((s) => (
+              {PRINTING_STAGES.filter((s) => s.id === 'printing').map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
@@ -694,7 +695,7 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                     </div>
 
                     {/* Active finishing tags */}
-                    {(order.inRevision || order.inDieCut || order.inThreading || order.inMounting || order.inSpotUv || order.inLaminating || order.inFoils || order.inPerforation || order.readyForAudit || order.readyForDelivery) && (
+                    {(order.inRevision || order.inDieCut || order.inThreading || order.inMounting || order.inSpotUv || order.inLaminating || order.inFoils || order.inPerforation || order.inCutting || order.readyForAudit || order.readyForDelivery) && (
                       <div className="flex flex-wrap gap-1">
                         {order.inRevision && (
                           <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-amber-200 bg-amber-950/90 border border-amber-500/80 px-1.5 py-0.5 rounded">
@@ -742,6 +743,12 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                           <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-rose-200 bg-rose-950/90 border border-rose-500/80 px-1.5 py-0.5 rounded">
                             <CircleDot className="w-2.5 h-2.5 text-rose-300" />
                             <span>En Perforación</span>
+                          </span>
+                        )}
+                        {order.inCutting && (
+                          <span className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-emerald-200 bg-emerald-950/90 border border-emerald-500/80 px-1.5 py-0.5 rounded">
+                            <Slice className="w-2.5 h-2.5 text-emerald-300" />
+                            <span>En Corte</span>
                           </span>
                         )}
                         {order.readyForAudit && (
@@ -1241,6 +1248,19 @@ export const OrderListView: React.FC<OrderListViewProps> = ({
                             >
                               <CircleDot className="w-2.5 h-2.5 text-rose-300" />
                               <span>En Perforación</span>
+                            </span>
+                          )}
+                          {order.inCutting && (
+                            <span
+                              className="mt-1 mr-1 inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-emerald-200 bg-emerald-950/90 border border-emerald-500/80 px-1.5 py-0.5 rounded"
+                              title={
+                                order.inCuttingAt
+                                  ? `Marcado por ${order.inCuttingBy || 'Acabados'} el ${new Date(order.inCuttingAt).toLocaleString()}`
+                                  : 'En Corte'
+                              }
+                            >
+                              <Slice className="w-2.5 h-2.5 text-emerald-300" />
+                              <span>En Corte</span>
                             </span>
                           )}
                           {order.readyForAudit && (

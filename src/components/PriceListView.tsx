@@ -26,6 +26,7 @@ import {
   Sun,
   Shield,
   CircleDot,
+  Slice,
   ClipboardCheck,
   Truck
 } from 'lucide-react';
@@ -411,6 +412,22 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
         >
           <CircleDot className="w-2.5 h-2.5 text-rose-300 shrink-0" />
           <span>En Perforación</span>
+        </span>
+      );
+    }
+    if (order.inCutting) {
+      badges.push(
+        <span
+          key="inCutting"
+          className="inline-flex items-center space-x-1 text-[9px] font-bold uppercase tracking-wider text-emerald-200 bg-emerald-950/90 border border-emerald-500/80 px-1.5 py-0.5 rounded"
+          title={
+            order.inCuttingAt
+              ? `Marcado por ${order.inCuttingBy || 'Acabados'} el ${new Date(order.inCuttingAt).toLocaleString()}`
+              : 'En Corte'
+          }
+        >
+          <Slice className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
+          <span>En Corte</span>
         </span>
       );
     }

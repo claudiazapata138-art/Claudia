@@ -1409,7 +1409,8 @@ class StorageService {
       | 'inSpotUv'
       | 'inLaminating'
       | 'inFoils'
-      | 'inPerforation',
+      | 'inPerforation'
+      | 'inCutting',
     atKey:
       | 'readyForAuditAt'
       | 'readyForDeliveryAt'
@@ -1420,7 +1421,8 @@ class StorageService {
       | 'inSpotUvAt'
       | 'inLaminatingAt'
       | 'inFoilsAt'
-      | 'inPerforationAt',
+      | 'inPerforationAt'
+      | 'inCuttingAt',
     byKey:
       | 'readyForAuditBy'
       | 'readyForDeliveryBy'
@@ -1431,7 +1433,8 @@ class StorageService {
       | 'inSpotUvBy'
       | 'inLaminatingBy'
       | 'inFoilsBy'
-      | 'inPerforationBy',
+      | 'inPerforationBy'
+      | 'inCuttingBy',
     activateLabel: string,
     deactivateLabel: string
   ): ProductionOrder | null {
@@ -1484,7 +1487,10 @@ class StorageService {
           inFoilsBy: undefined,
           inPerforation: undefined,
           inPerforationAt: undefined,
-          inPerforationBy: undefined
+          inPerforationBy: undefined,
+          inCutting: undefined,
+          inCuttingAt: undefined,
+          inCuttingBy: undefined
         }
       : {};
 
@@ -1652,6 +1658,21 @@ class StorageService {
       'inPerforationBy',
       'EN PERFORACIÓN',
       'En Perforación'
+    );
+  }
+
+  public toggleOrderInCutting(
+    orderId: string,
+    user: UserAccount
+  ): ProductionOrder | null {
+    return this.toggleExclusiveFinishingAction(
+      orderId,
+      user,
+      'inCutting',
+      'inCuttingAt',
+      'inCuttingBy',
+      'EN CORTE',
+      'En Corte'
     );
   }
 

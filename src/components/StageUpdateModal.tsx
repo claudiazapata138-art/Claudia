@@ -60,9 +60,11 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
   const perms = getUserPermissions(currentUser);
   const canEditCurrentStage = perms.canUpdateStages && canUserEditStage(currentUser, selectedStageId);
 
+  const availableStages = PRINTING_STAGES.filter((s) => s.id === 'printing');
+
   useEffect(() => {
     if (order) {
-      const targetStageId = initialStageId || order.currentStageId || 'printing';
+      const targetStageId: ProcessStageId = 'printing';
       setSelectedStageId(targetStageId);
       const stageData = order.stages.find((s) => s.id === targetStageId);
       const stageDef = PRINTING_STAGES.find((s) => s.id === targetStageId);
@@ -137,10 +139,10 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
           {/* Stage Navigator */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-              Selecciona el Proceso a Actualizar
+              Proceso a Actualizar
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
-              {PRINTING_STAGES.map((s, idx) => {
+            <div className="flex flex-wrap gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
+              {availableStages.map((s, idx) => {
                 const stageData = order.stages.find((st) => st.id === s.id);
                 const isSelected = selectedStageId === s.id;
                 const isCompleted = stageData?.status === 'completed';
@@ -153,7 +155,7 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => handleStageSelect(s.id)}
-                    className={`flex flex-col items-center justify-center p-2 rounded-lg text-[11px] font-medium transition-all text-center relative ${
+                    className={`flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all relative ${
                       isSelected
                         ? 'bg-cyan-600 text-white shadow-md'
                         : isCompleted
@@ -165,20 +167,18 @@ export const StageUpdateModal: React.FC<StageUpdateModalProps> = ({
                         : 'text-slate-400 hover:bg-slate-800/50'
                     }`}
                   >
-                    <div className="flex items-center justify-between w-full px-1">
-                      <span className="font-mono text-[9px] opacity-75">{idx + 1}</span>
-                      {!canEditThisStage && (
-                        <span title="Solo lectura para tu usuario">
-                          <Lock className="w-2.5 h-2.5 text-slate-400/80 shrink-0" />
-                        </span>
-                      )}
-                    </div>
-                    <span className="truncate w-full font-semibold">{s.shortName}</span>
+                    <span className="font-mono text-[10px] opacity-75">{idx + 1}.</span>
+                    <span>{s.name}</span>
+                    {!canEditThisStage && (
+                      <span title="Solo lectura para tu usuario">
+                        <Lock className="w-3 h-3 text-slate-300/80 shrink-0" />
+                      </span>
+                    )}
                     {isCompleted && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mt-0.5" />
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
                     )}
                     {isInProgress && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mt-0.5" />
+                      <span className="w-2 h-2 rounded-full bg-amber-400" />
                     )}
                   </button>
                 );

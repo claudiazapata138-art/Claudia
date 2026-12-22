@@ -83,6 +83,7 @@ service cloud.firestore {
         'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
         'inFoils', 'inFoilsAt', 'inFoilsBy',
         'inPerforation', 'inPerforationAt', 'inPerforationBy',
+        'inCutting', 'inCuttingAt', 'inCuttingBy',
         'createdAt', 'updatedAt', 'updatedByUid', 'serverCreatedAt', 'serverUpdatedAt'
       ])
       && data.workspaceId == 'rf-impresiones'
@@ -126,7 +127,8 @@ service cloud.firestore {
       && isOptionalBool(data, 'inSpotUv') && isOptionalString(data, 'inSpotUvAt', 64) && isOptionalString(data, 'inSpotUvBy', 128)
       && isOptionalBool(data, 'inLaminating') && isOptionalString(data, 'inLaminatingAt', 64) && isOptionalString(data, 'inLaminatingBy', 128)
       && isOptionalBool(data, 'inFoils') && isOptionalString(data, 'inFoilsAt', 64) && isOptionalString(data, 'inFoilsBy', 128)
-      && isOptionalBool(data, 'inPerforation') && isOptionalString(data, 'inPerforationAt', 64) && isOptionalString(data, 'inPerforationBy', 128);
+      && isOptionalBool(data, 'inPerforation') && isOptionalString(data, 'inPerforationAt', 64) && isOptionalString(data, 'inPerforationBy', 128)
+      && isOptionalBool(data, 'inCutting') && isOptionalString(data, 'inCuttingAt', 64) && isOptionalString(data, 'inCuttingBy', 128);
     }
 
     function isValidMachine(data) {
@@ -218,6 +220,7 @@ service cloud.firestore {
         'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
         'inFoils', 'inFoilsAt', 'inFoilsBy',
         'inPerforation', 'inPerforationAt', 'inPerforationBy',
+        'inCutting', 'inCuttingAt', 'inCuttingBy',
         'updatedAt', 'updatedByUid', 'serverUpdatedAt'
       ]) || (
         allowServerCreatedAtRepair && affected.hasOnly([
@@ -236,6 +239,7 @@ service cloud.firestore {
           'inLaminating', 'inLaminatingAt', 'inLaminatingBy',
           'inFoils', 'inFoilsAt', 'inFoilsBy',
           'inPerforation', 'inPerforationAt', 'inPerforationBy',
+          'inCutting', 'inCuttingAt', 'inCuttingBy',
           'updatedAt', 'updatedByUid', 'serverCreatedAt', 'serverUpdatedAt'
         ])
       );
